@@ -45,7 +45,7 @@
     <small *ngIf="missingSelected">{{missingSelected}} gespeicherte Kategorien fehlen in dieser Analyse und bleiben ausgewählt.</small>
     <small *ngIf="!importAll && selected.size === 0">Mindestens eine Kategorie auswählen oder den Filter ausdrücklich löschen.</small>
     <div class="clear-filter"><button type="button" class="btn btn-link btn-sm" [disabled]="busy" (click)="clearFilter()">Filter löschen – alles importieren</button><small>Entfernt die Kategorieauswahl und erlaubt uneingeschränkten Import, einschließlich neuer Kategorien.</small></div>
-    <small *ngIf="importAll">Der Filter wird beim Speichern gelöscht.</small>
+    <small *ngIf="importAll">Alle Kategorien werden ungefiltert importiert.</small>
   </div>
   <button type="button" class="btn btn-secondary" [disabled]="busy || !analyzed || (!importAll && selected.size === 0)" (click)="save(false)">Auswahl speichern</button>
   <button type="button" class="btn btn-primary" [disabled]="busy || !analyzed || (!importAll && selected.size === 0)" (click)="save(true)">Auswahl speichern / Importieren</button>

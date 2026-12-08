@@ -2,6 +2,9 @@ import { MediaType } from "./mediaType";
 
 export class Channel {
   id?: number;
+  series_id?: number;
+  season_id?: number;
+  episode_num?: number;
   name?: string;
   group_id?: number;
   image?: string;

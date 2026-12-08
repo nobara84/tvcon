@@ -1,3 +1,4 @@
+import { SeriesLibraryComponent } from './series-library/series-library.component';
 import { ScrollingModule } from '@angular/cdk/scrolling';
 import { NgModule } from '@angular/core';
 import { BrowserModule } from '@angular/platform-browser';
@@ -47,6 +48,7 @@ import { TimeUntilPipe } from './pipes/time-until.pipe';
     NotEmptyValidatorDirective,
     ConfirmModalComponent,
     HomeComponent,
+    SeriesLibraryComponent,
     ChannelTileComponent,
     SettingsComponent,
     SourceTileComponent,

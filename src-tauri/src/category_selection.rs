@@ -118,6 +118,12 @@ impl SelectionSet {
     pub fn includes(&self, media_type: u8, identity: Option<&str>) -> bool {
         self.0.is_empty() || self.0.contains(&(media_type, identity.map(str::to_owned)))
     }
+    pub fn is_filtered(&self) -> bool {
+        !self.0.is_empty()
+    }
+    pub fn includes_media_type(&self, media_type: u8) -> bool {
+        self.0.is_empty() || self.0.iter().any(|(kind, _)| *kind == media_type)
+    }
 }
 
 pub fn saved(source_id: i64) -> Result<Vec<CategorySelection>> {

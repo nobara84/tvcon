@@ -9,6 +9,7 @@ import { NgbActiveModal } from "@ng-bootstrap/ng-bootstrap";
 import { invoke } from "@tauri-apps/api/core";
 import { Source } from "../models/source";
 import { SourceType } from "../models/sourceType";
+import { redactError } from "../error-redaction";
 import { CategorySelection, ProviderCategory, categoryKey, matchesLanguage } from "./category-selection";
 
 registerLocaleData(localeDe);
@@ -108,15 +109,17 @@ export class CategorySelectionComponent {
       // Keep saved identities absent from this response until explicitly deselected.
       if (this.importAll) this.selected.clear();
       for (const row of this.allRows) if (row.checked) this.selected.set(row.key, row.selection);
-      this.importAll = false;
+      // The Xtream category response may omit groups used by live streams.
+      // Keep an unfiltered source unfiltered until the user changes its selection.
+      if (this.source.source_type !== SourceType.Xtream) this.importAll = false;
       this.analyzed = true;
       this.totalEntries = categories.every(c => c.entry_count !== null)
         ? categories.reduce((sum, c) => sum + c.entry_count!, 0) : null;
       this.filter();
       this.stats();
-    } catch {
+    } catch (error) {
       if (this.destroyed || this.analysisRequestId !== requestId) return;
-      this.error = "TVCon konnte die Quelle nicht analysieren. Datei oder Zugangsdaten prüfen und erneut versuchen.";
+      this.error = `TVCon konnte die Quelle nicht analysieren. ${this.diagnostic(error)}`.trim();
     } finally {
       if (this.analysisRequestId === requestId) {
         this.elapsedSeconds = (performance.now() - started) / 1000;
@@ -179,22 +182,34 @@ export class CategorySelectionComponent {
     this.missingSelected = this.selected.size - matched;
     this.selectedEntries = known && this.missingSelected === 0 ? count : null;
   }
+  invokeCommand: typeof invoke = invoke;
+  private diagnostic(error: unknown): string {
+    if (typeof error !== "string") return "";
+    if (this.source.source_type === SourceType.Xtream && error.startsWith("Xtream (")) return redactError(error);
+    return /^TVCON_CATEGORY:(save|create|load|source|import(?:-(?:wipe|series|channel|group|commit))?|download-(?:request|status|body|cache)):(operation|sqlite(?::[0-9]+)?|timeout|connection|http(?::[0-9]+)?|io:[A-Za-z]+)$/.test(error) ? error : "";
+  }
   async save(importNow: boolean) {
     if (this.busy || !this.analyzed || (!this.importAll && this.selected.size === 0)) return;
     this.busy = true;
     this.error = "";
+    let saved = false;
+    let stage = "Quelle speichern";
     try {
       const selections = this.importAll ? [] : [...this.selected.values()];
       if (this.source.id === undefined) {
-        this.source.id = await invoke<number>("create_source_with_categories", { source: this.source, selections });
+        this.source.id = await this.invokeCommand<number>("create_source_with_categories", { source: this.source, selections });
       } else {
-        await invoke("update_source", { source: this.source });
-        await invoke("set_source_category_selections", { sourceId: this.source.id, selections });
+        await this.invokeCommand("update_source", { source: this.source });
+        stage = "Auswahl speichern";
+        await this.invokeCommand("set_source_category_selections", { sourceId: this.source.id, selections });
       }
-      if (importNow) await invoke("import_source_categories", { sourceId: this.source.id });
+      saved = true;
+      stage = "Importieren";
+      if (importNow) await this.invokeCommand("import_source_categories", { sourceId: this.source.id });
       this.modal.close(this.source);
-    } catch {
-      this.error = "Speichern oder Importieren fehlgeschlagen. Eine bereits gespeicherte Auswahl bleibt erhalten; erneut versuchen.";
+    } catch (error) {
+      const message = saved ? "Auswahl gespeichert. Importieren fehlgeschlagen." : `${stage} fehlgeschlagen.`;
+      this.error = `${message} ${this.diagnostic(error)}`.trim();
     } finally { this.busy = false; }
   }
 }

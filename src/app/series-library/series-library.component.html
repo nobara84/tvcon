@@ -1,0 +1,43 @@
+<div class="heading"><button *ngIf="selected" (click)="close()">← Serien</button><h1>{{ selected?.name || (favoritesOnly ? 'Serienfavoriten' : 'Serien') }}</h1><button (click)="refresh()">Neu laden</button><button *ngIf="selected" (click)="toggleFavorite(selected)" [attr.aria-pressed]="!!selected.favorite">{{ selected.favorite ? '★ Favorit entfernen' : '☆ Favorisieren' }}</button><app-sort-button *ngIf="!selected"></app-sort-button></div>
+<p *ngIf="favoriteError" role="status">{{ favoriteError }}</p>
+<ng-container *ngIf="!selected">
+  <cdk-virtual-scroll-viewport #cardViewport [itemSize]="rowHeight" class="covers" (scrolledIndexChange)="cardScrolled($event)" aria-label="Serienbibliothek">
+    <div *cdkVirtualFor="let row of rows; let rowIndex=index" class="cover-row" [style.height.px]="rowHeight" [style.grid-template-columns]="'repeat(' + columns + ', minmax(0, 1fr))'">
+      <div *ngFor="let card of row; let i=index; trackBy:trackCard" class="cover-wrap" [attr.data-series-index]="rowIndex * columns + i">
+        <button class="cover" [id]="'series-card-' + (rowIndex * columns + i)" [attr.data-series-index]="rowIndex * columns + i" (click)="open(card)" [attr.aria-label]="card.name + ' öffnen'">
+          <div class="art"><img *ngIf="card.image && !brokenArtwork.has(cardKey(card))" [src]="card.image" alt="" loading="lazy" (error)="brokenArtwork.add(cardKey(card))" /><span *ngIf="!card.image || brokenArtwork.has(cardKey(card))">◇</span></div>
+          <span class="title">{{ card.name }}</span>
+        </button>
+        <button class="favorite" [attr.aria-label]="card.favorite ? 'Serienfavorit entfernen' : 'Serie favorisieren'" [attr.aria-pressed]="!!card.favorite" (click)="toggleFavorite(card)">{{ card.favorite ? '★' : '☆' }}</button>
+      </div>
+    </div>
+  </cdk-virtual-scroll-viewport>
+  <p *ngIf="!cards.loading && !cards.items.length && !cards.error">{{ favoritesOnly ? 'Noch keine Serienfavoriten. Über den Stern lassen sich Serien hinzufügen.' : 'Keine Serien gefunden. Bestehende M3U-Quellen nach der Aktualisierung erneut analysieren und importieren.' }}</p>
+  <div class="status" role="status"><span *ngIf="cards.loading">Serien werden geladen …</span><span *ngIf="cards.end && cards.items.length">Ende der Serienliste</span><span>{{ cards.error }}</span><button *ngIf="!cards.loading && !cards.end" (click)="cards.load()">Weitere Serien laden</button></div>
+</ng-container>
+<ng-container *ngIf="selected">
+  <p *ngIf="preparing" role="status">Serie wird geladen …</p>
+  <p *ngIf="detailError" role="status">{{ detailError }} <button (click)="open(selected)">Erneut versuchen</button></p>
+  <div class="detail">
+    <aside>
+      <div class="detail-art"><img *ngIf="selected.image && !brokenArtwork.has(cardKey(selected))" [src]="selected.image" alt="" (error)="brokenArtwork.add(cardKey(selected))" /><span *ngIf="!selected.image || brokenArtwork.has(cardKey(selected))">◇</span></div>
+      <h2>Staffeln</h2>
+      <cdk-virtual-scroll-viewport #seasonViewport itemSize="44" class="seasons" (scrolledIndexChange)="seasonScrolled($event)">
+        <button *cdkVirtualFor="let item of seasons.items; trackBy:trackSeason" class="season" [class.active]="season?.id === item.id" [attr.aria-pressed]="season?.id === item.id" (click)="selectSeason(item)">Staffel {{ item.number }}</button>
+      </cdk-virtual-scroll-viewport>
+      <span *ngIf="seasons.loading">Staffeln werden geladen …</span><p *ngIf="seasons.error">{{ seasons.error }}</p><button *ngIf="!seasons.loading && !seasons.end" (click)="seasons.load()">Weitere Staffeln laden</button>
+    </aside>
+    <section class="episode-pane">
+      <h2>{{ season ? 'Staffel ' + season.number : 'Folgen' }}</h2>
+      <cdk-virtual-scroll-viewport #episodeViewport itemSize="96" class="episodes" (scrolledIndexChange)="episodeScrolled($event)">
+        <div *cdkVirtualFor="let episode of episodes.items; let i=index; trackBy:trackEpisode" class="episode" [attr.data-series-index]="i">
+          <span class="episode-number">{{ episode.episode_num == null ? 'Folge' : 'Folge ' + episode.episode_num }}</span>
+          <app-channel-tile [channel]="episode" [id]="i" [viewMode]="viewMode"></app-channel-tile>
+        </div>
+      </cdk-virtual-scroll-viewport>
+      <div class="status" role="status"><span *ngIf="episodes.loading">Folgen werden geladen …</span><span *ngIf="episodes.end && episodes.items.length">Ende der Folgenliste</span><span>{{ episodes.error }}</span><button *ngIf="!episodes.loading && !episodes.end && season" (click)="episodes.load()">Weitere Folgen laden</button></div>
+      <p *ngIf="!preparing && !seasons.loading && !seasons.items.length && !seasons.error">Keine Staffeln verfügbar.</p>
+      <p *ngIf="season && !episodes.loading && !episodes.items.length && !episodes.error">Keine sichtbaren Folgen verfügbar.</p>
+    </section>
+  </div>
+</ng-container>

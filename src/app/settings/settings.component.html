@@ -39,6 +39,11 @@
   </div>
 
   <div class="row mt-3 align-items-center">
+    <div class="col-4">Playerdiagnosen</div>
+    <div class="col"><label><input type="checkbox" [(ngModel)]="settings.mpv_debug_logging" (ngModelChange)="updateSettings()" /> Sichere Statusdiagnosen protokollieren (ohne URLs oder Parameter)</label></div>
+  </div>
+
+  <div class="row mt-3 align-items-center">
     <div class="col-4">
       <span>Default view</span>
     </div>
@@ -218,10 +223,11 @@
   </div>
 </div>
 
-<div class="author mt-5 mb-4">
+<details class="author mt-5 mb-4">
+  <summary>Lizenz und Herkunft</summary>
   <p>
     TVCon is based on the GPL-2.0
     <a href="https://github.com/Fredolx/open-tv" target="_blank" rel="noopener noreferrer">Open TV / Fred TV</a>
     project, originally created by Frédéric Lachapelle.
   </p>
-</div>
+</details>

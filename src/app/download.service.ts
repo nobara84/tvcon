@@ -46,7 +46,7 @@ export class DownloadService {
         this.deleteDownload(download);
       }
     } catch (e) {
-      console.error(e);
+      console.error("TVCon operation failed");
       this.error.handleError(e);
     }
   }
@@ -72,7 +72,7 @@ export class DownloadService {
     try {
       download.unlisten!();
     } catch (e) {
-      console.error(e);
+      console.error("TVCon operation failed");
     }
     this.Downloads.delete(download.id);
   }

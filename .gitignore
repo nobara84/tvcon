@@ -3,6 +3,9 @@
 # Compiled output
 /dist
 /tmp
+/src-tauri/runtime/mpv
+/src-tauri/runtime-licenses/*
+!/src-tauri/runtime-licenses/.gitkeep
 /out-tsc
 /bazel-out
 

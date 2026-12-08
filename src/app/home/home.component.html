@@ -13,7 +13,7 @@
     <button class="network-status" [class.vpn-active]="network.status.state === 'ACTIVE'" [class.vpn-inactive]="network.status.state === 'INACTIVE'" [title]="network.status.interface || 'Netzwerkstatus aktualisieren'" (click)="network.refresh()" [disabled]="network.loading"><span class="status-dot"></span>{{ network.status.state === 'ACTIVE' ? 'VPN aktiv' : network.status.state === 'INACTIVE' ? 'Kein VPN' : 'VPN-Status unbekannt' }}<span *ngIf="network.status.public_ip"> · {{ network.status.public_ip }}</span></button>
     <button (click)="openSettings()">Einstellungen</button>
   </header>
-  <div class="tools" *ngIf="section !== 'movies'">
+  <div class="tools" *ngIf="section !== 'movies' && section !== 'series' && !favoriteSeries">
     <button id="viewMode-0" [class.active]="filters?.view_type === viewModeEnum.All" (click)="switchMode(viewModeEnum.All)">Alle</button>
     <button id="viewMode-1" [class.active]="filters?.view_type === viewModeEnum.Categories" (click)="switchMode(viewModeEnum.Categories)">Kategorien</button>
     <button id="viewMode-2" [class.active]="filters?.view_type === viewModeEnum.History" (click)="switchMode(viewModeEnum.History)">Verlauf</button>
@@ -50,6 +50,10 @@
       <button mat-menu-item (click)="bulkAction(bulkActionType.Unfavorite)">Favoriten entfernen</button>
     </mat-menu>
   </div>
+  <div class="tools" *ngIf="section === 'favorites'">
+    <button [class.active]="!favoriteSeries" (click)="showFavoriteSeries(false)">Sender, Filme &amp; Folgen</button>
+    <button [class.active]="favoriteSeries" (click)="showFavoriteSeries(true)">Serien</button>
+  </div>
   <div class="workspace" [class.live]="section === 'live'">
     <aside aria-label="Kategorien">
       <h2>Kategorien</h2>
@@ -61,8 +65,9 @@
       <p *ngIf="!categories.length && !categoryLoading" class="muted">Keine Kategorien gefunden.</p>
       <p *ngIf="categoryLoading" role="status">Kategorien werden geladen …</p>
     </aside>
-    <section class="library" aria-label="Mediathek" [attr.aria-busy]="loading">
-      <div class="library-heading"><button *ngIf="nodeStack.hasNodes()" (click)="goBack()">← Zurück</button><h1>{{ nodeStack.get()?.name || selectedCategory?.name || (section === 'live' ? 'Live-TV' : section === 'movies' ? 'Filme' : section === 'series' ? 'Serien' : 'Favoriten') }}</h1></div>
+    <app-series-library *ngIf="section === 'series' || favoriteSeries" [filters]="seriesFilters"></app-series-library>
+    <section *ngIf="section !== 'series' && !favoriteSeries" class="library" aria-label="Mediathek" [attr.aria-busy]="loading">
+      <div class="library-heading"><button *ngIf="nodeStack.hasNodes()" (click)="goBack()">← Zurück</button><h1>{{ nodeStack.get()?.name || selectedCategory?.name || (section === 'live' ? 'Live-TV' : section === 'movies' ? 'Filme' : 'Favoriten') }}</h1></div>
       <p class="muted" *ngIf="loading" role="status">Inhalte werden geladen …</p>
       <div *ngIf="section !== 'movies'" class="content" [class.posters]="section !== 'live'" [style.opacity]="channelsVisible ? 1 : 0.5">
         <app-channel-tile *ngFor="let channel of channels; let i = index; trackBy: trackChannel" [attr.id]="i === 0 ? 'first' : null" [channel]="channel" [id]="i" [viewMode]="viewType" [presentation]="section === 'live' ? 'list' : 'poster'" [categoryName]="selectedCategory?.name" [selected]="selectedChannel?.id === channel.id" (channelSelected)="selectChannel($event)"></app-channel-tile>
@@ -78,10 +83,9 @@
         <button *ngIf="!loading && !reachedMax" (click)="loadMore()">Weitere Filme laden</button>
       </div>
       <div class="empty" *ngIf="!loading && !channels.length">
-        <h2>{{ section === 'series' ? 'Keine Serien verfügbar' : section === 'favorites' ? 'Noch keine passenden Favoriten' : 'Keine Inhalte gefunden' }}</h2>
-        <p *ngIf="section === 'series'">Diese Quelle liefert hier keine separat erkannten Serien. M3U-Inhalte werden entsprechend ihrer vorhandenen Medientypen angezeigt; Serien können unter Filme enthalten sein.</p>
+        <h2>{{ section === 'favorites' ? 'Noch keine passenden Favoriten' : 'Keine Inhalte gefunden' }}</h2>
         <p *ngIf="section === 'favorites'">Über das Kontextmenü eines Senders oder Films lassen sich Favoriten hinzufügen.</p>
-        <p *ngIf="section !== 'series' && section !== 'favorites'">Wähle eine andere Kategorie oder passe deine Suche an. Quellen verwaltest du in den Einstellungen.</p>
+        <p *ngIf="section !== 'favorites'">Wähle eine andere Kategorie oder passe deine Suche an. Quellen verwaltest du in den Einstellungen.</p>
       </div>
       <footer *ngIf="section !== 'movies'" class="pager"><button [disabled]="loading || !filters || filters.page <= 1" (click)="previousPage()">← Zurück</button><span>Seite {{ filters?.page || 1 }} · {{ channels.length }} Einträge</span><button [disabled]="loading || reachedMax" (click)="loadMore()">Weiter →</button></footer>
     </section>

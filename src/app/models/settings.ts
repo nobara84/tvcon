@@ -2,6 +2,7 @@ export class Settings {
   recording_path?: string;
   use_stream_caching?: boolean;
   mpv_params?: string;
+  mpv_debug_logging?: boolean;
   default_view?: number;
   volume?: number;
   refresh_on_start?: boolean;

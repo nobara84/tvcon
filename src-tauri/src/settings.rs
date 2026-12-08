@@ -5,6 +5,7 @@ use directories::UserDirs;
 
 use crate::{sql, types::Settings};
 
+pub const MPV_DEBUG_LOGGING: &str = "mpvDebugLogging";
 pub const MPV_PARAMS: &str = "mpvParams";
 pub const USE_STREAM_CACHING: &str = "useStreamingCaching";
 pub const RECORDING_PATH: &str = "recordingPath";
@@ -19,10 +20,17 @@ pub const ENABLE_HWDEC: &str = "enableHWDEC";
 pub const ALWAYS_ASK_SAVE: &str = "alwaysAskSave";
 pub const ENABLE_GPU: &str = "enableGPU";
 
+fn bool_setting(map: &HashMap<String, String>, key: &str) -> bool {
+    map.get(key)
+        .and_then(|value| value.parse().ok())
+        .unwrap_or(false)
+}
+
 pub fn get_settings() -> Result<Settings> {
     let map = sql::get_settings()?;
     let settings = Settings {
         mpv_params: map.get(MPV_PARAMS).map(|s| s.to_string()),
+        mpv_debug_logging: Some(bool_setting(&map, MPV_DEBUG_LOGGING)),
         recording_path: map.get(RECORDING_PATH).map(|s| s.to_string()),
         use_stream_caching: map.get(USE_STREAM_CACHING).and_then(|s| s.parse().ok()),
         default_view: map.get(DEFAULT_VIEW).and_then(|s| s.parse().ok()),
@@ -47,6 +55,9 @@ pub fn update_settings(settings: Settings) -> Result<()> {
     let mut map: HashMap<String, Option<String>> = HashMap::with_capacity(13);
 
     map.insert(MPV_PARAMS.to_string(), settings.mpv_params);
+    if let Some(debug) = settings.mpv_debug_logging {
+        map.insert(MPV_DEBUG_LOGGING.to_string(), Some(debug.to_string()));
+    }
 
     if let Some(recording_path) = settings.recording_path {
         map.insert(RECORDING_PATH.to_string(), Some(recording_path));
@@ -103,4 +114,22 @@ pub fn get_default_record_path() -> Result<String> {
     path.push("tvcon");
     std::fs::create_dir_all(&path)?;
     Ok(path.to_string_lossy().to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{MPV_DEBUG_LOGGING, bool_setting};
+    use std::collections::HashMap;
+
+    #[test]
+    fn mpv_debug_logging_defaults_to_disabled() {
+        assert!(!bool_setting(&HashMap::new(), MPV_DEBUG_LOGGING));
+    }
+
+    #[test]
+    fn mpv_debug_logging_accepts_a_persisted_boolean() {
+        let mut map = HashMap::new();
+        map.insert(MPV_DEBUG_LOGGING.to_string(), "true".to_string());
+        assert!(bool_setting(&map, MPV_DEBUG_LOGGING));
+    }
 }

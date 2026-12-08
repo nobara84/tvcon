@@ -1,4 +1,4 @@
-//! Read-only pre-import dispatch. Errors deliberately omit underlying provider details.
+//! Read-only pre-import dispatch.
 use crate::{m3u, source_type, types::ProviderCategory, types::Source, xtream};
 
 pub async fn analyze(source: Source) -> Result<Vec<ProviderCategory>, String> {
@@ -24,7 +24,7 @@ pub async fn analyze_with_progress(
             reporter.update("ANALYZING", 0, 0, None, 0, 0, true);
             let result = xtream::analyze_categories(source)
                 .await
-                .map_err(|_| "Unable to analyze Xtream categories".to_string())?;
+                .map_err(|error| crate::category_error("analyze", error))?;
             reporter.update("COMPLETE", 0, 0, None, 0, result.len(), true);
             Ok(result)
         }

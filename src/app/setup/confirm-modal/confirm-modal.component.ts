@@ -7,7 +7,6 @@ import { NgbActiveModal } from '@ng-bootstrap/ng-bootstrap';
   styleUrl: './confirm-modal.component.css'
 })
 export class ConfirmModalComponent {
-  constructor(public activeModal: NgbActiveModal){
-    
-  }
+  diagnostic = "";
+  constructor(public activeModal: NgbActiveModal) {}
 }

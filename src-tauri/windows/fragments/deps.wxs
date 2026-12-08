@@ -4,27 +4,27 @@
     <DirectoryRef Id="INSTALLDIR">
       <Directory Id="DepsFolder" Name="deps">
         <Component Id="MpvComponent" Guid="*">
-          <File Id="MpvExe" 
-                Source="C:\open-tv-deps\mpv.exe" 
-                KeyPath="yes" 
+          <File Id="MpvExe"
+                Source="C:\tvcon-deps\mpv.exe"
+                KeyPath="yes"
           />
         </Component>
         <Component Id="FfmpegComponent" Guid="*">
-          <File Id="FfmpegExe" 
-                Source="C:\open-tv-deps\ffmpeg.exe" 
-                KeyPath="yes" 
+          <File Id="FfmpegExe"
+                Source="C:\tvcon-deps\ffmpeg.exe"
+                KeyPath="yes"
           />
         </Component>
         <Component Id="YtDlpComponent" Guid="*">
-          <File Id="YtDlpExe" 
-                Source="C:\open-tv-deps\yt-dlp.exe" 
-                KeyPath="yes" 
+          <File Id="YtDlpExe"
+                Source="C:\tvcon-deps\yt-dlp.exe"
+                KeyPath="yes"
           />
         </Component>
         <Component Id="VulkanComponent" Guid="*">
-          <File Id="VulkanDLL" 
-                Source="C:\open-tv-deps\vulkan-1.dll" 
-                KeyPath="yes" 
+          <File Id="VulkanDLL"
+                Source="C:\tvcon-deps\vulkan-1.dll"
+                KeyPath="yes"
           />
         </Component>
       </Directory>

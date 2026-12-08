@@ -133,6 +133,39 @@ describe("analysis progress lifecycle", () => {
     expect(component.error).toBe("");
     expect(component.analyzed).toBeTrue();
   });
+
+  it("shows which native Xtream request failed", async () => {
+    const transport = jasmine.createSpyObj<AnalysisTransport>("transport", ["subscribe", "analyze"]);
+    transport.subscribe.and.resolveTo(() => {});
+    transport.analyze.and.rejectWith("Xtream (get_live_categories): HTTP 503");
+    const component = new CategorySelectionComponent(new NgbActiveModal(), transport);
+    component.source = { source_type: SourceType.Xtream };
+    await component.analyze();
+    expect(component.error).toContain("get_live_categories");
+    expect(component.error).toContain("HTTP 503");
+  });
+
+  it("keeps all Xtream streams eligible until the user changes the category selection", async () => {
+    const transport = jasmine.createSpyObj<AnalysisTransport>("transport", ["subscribe", "analyze"]);
+    transport.subscribe.and.resolveTo(() => {});
+    transport.analyze.and.resolveTo([
+      { name: "One", media_type: 0, provider_category_id: "1", entry_count: null },
+      { name: "Two", media_type: 0, provider_category_id: "2", entry_count: null },
+    ]);
+    const component = new CategorySelectionComponent(new NgbActiveModal(), transport);
+    component.source = { source_type: SourceType.Xtream };
+    const ipc = jasmine.createSpy("ipc").and.resolveTo(1);
+    component.invokeCommand = ipc;
+    await component.ngOnInit();
+    await component.save(true);
+    expect(ipc).toHaveBeenCalledWith("create_source_with_categories", { source: component.source, selections: [] });
+    component.toggle(component.visibleRows[0], false);
+    await component.analyze();
+    await component.save(true);
+    expect(ipc).toHaveBeenCalledWith("set_source_category_selections", {
+      sourceId: 1, selections: [{ category_name: "Two", media_type: 0, provider_category_id: "2" }],
+    });
+  });
   it("unsubscribes if destruction occurs while subscription is pending", async () => {
     const transport = jasmine.createSpyObj<AnalysisTransport>("transport", ["subscribe", "analyze"]);
     let subscribed!: (unlisten: () => void) => void;
@@ -170,5 +203,49 @@ describe("CDK list windowing", () => {
     expect(range.start).toBeGreaterThan(13000);
     expect(range.end - range.start).toBeLessThanOrEqual(40);
     strategy.detach();
+  });
+});
+
+describe("category save/import errors", () => {
+  function setup() {
+    const modal = new NgbActiveModal();
+    spyOn(modal, "close");
+    const component = new CategorySelectionComponent(modal);
+    component.source = { id: 1, name: "Test", source_type: SourceType.M3U, enabled: true };
+    component.analyzed = true;
+    for (let i = 0; i < 5084; i++) component.selected.set(`2:${i}`, { category_name: `Group ${i}`, media_type: 2, provider_category_id: null });
+    const commands: string[] = [];
+    component.invokeCommand = (async (command: string) => { commands.push(command); }) as typeof component.invokeCommand;
+    return {component, commands, modal};
+  }
+  it("saves thousands of selections without importing", async () => {
+    const {component, commands, modal} = setup();
+    await component.save(false);
+    expect(commands).toEqual(["update_source", "set_source_category_selections"]);
+    expect(modal.close).toHaveBeenCalled();
+    expect(component.error).toBe("");
+  });
+  it("saves before importing", async () => {
+    const {component, commands} = setup();
+    await component.save(true);
+    expect(commands).toEqual(["update_source", "set_source_category_selections", "import_source_categories"]);
+  });
+  it("reports successful save separately from failed import", async () => {
+    const {component, modal} = setup();
+    component.invokeCommand = (async (command: string) => { if(command === "import_source_categories") throw "TVCON_CATEGORY:import:sqlite:1"; }) as typeof component.invokeCommand;
+    await component.save(true);
+    expect(component.error).toContain("Auswahl gespeichert");
+    expect(component.error).toContain("TVCON_CATEGORY:import:sqlite:1");
+    expect(modal.close).not.toHaveBeenCalled();
+    expect(component.busy).toBeFalse();
+  });
+  it("does not import after failed save or display arbitrary backend secrets", async () => {
+    const {component, commands} = setup();
+    component.invokeCommand = (async (command: string) => { commands.push(command); if(command === "set_source_category_selections") throw "https://secret.invalid/token"; }) as typeof component.invokeCommand;
+    await component.save(true);
+    expect(commands).toEqual(["update_source", "set_source_category_selections"]);
+    expect(component.error).toContain("Auswahl speichern fehlgeschlagen");
+    expect(component.error).not.toContain("secret");
+    expect(component.error).not.toContain("Auswahl gespeichert");
   });
 });

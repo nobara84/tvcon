@@ -96,7 +96,7 @@ export class EpgModalItemComponent implements OnDestroy {
         record: false,
       });
     } catch (e) {
-      console.error(e);
+      console.error("TVCon operation failed");
       this.error.handleError(e);
     } finally {
       this.playing = false;

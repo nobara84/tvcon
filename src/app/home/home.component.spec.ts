@@ -13,7 +13,7 @@ describe('TVCon home view state', () => {
     Object.assign(home, { filters: { source_ids: [1], media_types: [MediaType.livestream],
       view_type: ViewMode.All, page: 1, use_keywords: false } as Filters,
       memory: { Sources: new Map([[1, {}]]), XtreamSourceIds: new Set() }, nodeStack: new Stack(),
-      channels: [], movieColumns: 6, section: "live", categoryPage: 1, libraryRequest: 0, categoryRequest: 0, epgRequest: 0, PAGE_SIZE: 36,
+      channels: [], categories: [], categoryLoading:false, categoryEnd:false, movieColumns: 6, section: "live", categoryPage: 1, libraryRequest: 0, categoryRequest: 0, epgRequest: 0, PAGE_SIZE: 36,
       error: { handleError: jasmine.createSpy('handleError') } });
   });
 
@@ -28,6 +28,30 @@ describe('TVCon home view state', () => {
     await home.selectSection('favorites');
     expect(home.filters?.view_type).toBe(ViewMode.Favorites);
     expect(home.filters?.media_types.length).toBe(3);
+  });
+
+  it('passes a series query snapshot to the native library instead of loading episode tiles', async () => {
+    home.section='series';
+    home.filters!.query='Andor'; home.filters!.group_id=12;
+    const query=spyOn(home,'queryChannels');
+    await home.load();
+    expect(query).not.toHaveBeenCalled();
+    expect(home.seriesFilters?.query).toBe('Andor');
+    expect(home.seriesFilters?.group_id).toBe(12);
+    expect(home.seriesFilters).not.toBe(home.filters);
+    expect(home.channels).toEqual([]);
+  });
+
+  it('keeps series favorites separate from episode favorites', async () => {
+    spyOn(home,'load').and.resolveTo(); spyOn(home,'loadCategories').and.resolveTo();
+    await home.showFavoriteSeries(true);
+    expect(home.section).toBe('favorites');
+    expect(home.favoriteSeries).toBeTrue();
+    expect(home.filters?.media_types).toEqual([MediaType.serie]);
+    expect(home.filters?.view_type).toBe(ViewMode.Favorites);
+    await home.selectSection('movies');
+    expect(home.favoriteSeries).toBeFalse();
+    expect(home.filters?.media_types).toEqual([MediaType.movie]);
   });
 
   it('uses the selected group in backend search while preserving favorites', async () => {

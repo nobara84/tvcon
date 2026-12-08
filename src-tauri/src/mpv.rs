@@ -1,13 +1,17 @@
 use crate::settings::get_default_record_path;
 use crate::types::{AppState, ChannelHttpHeaders, Source};
-use crate::utils::{find_macos_bin, get_bin};
+use crate::utils::find_macos_bin;
 use crate::{log, sql};
 use crate::{media_type, settings::get_settings, types::Channel};
 use anyhow::{Context, Result};
 use chrono::Local;
 
 use std::sync::LazyLock;
-use std::{env::consts::OS, path::Path, process::Stdio};
+use std::{
+    env::{consts::OS, current_exe, var_os},
+    path::{Path, PathBuf},
+    process::Stdio,
+};
 use tauri::State;
 use tokio::sync::Mutex;
 use tokio::{
@@ -35,10 +39,22 @@ const ARG_GPU_PROFILE_HIGH_QUALITY: &str = "--profile=high-quality";
 const ARG_NO_RESUME_PLAYBACK: &str = "--no-resume-playback";
 const MPV_BIN_NAME: &str = "mpv";
 const YTDLP_BIN_NAME: &str = "yt-dlp";
+const MPV_OVERRIDE_ENV: &str = "TVCON_MPV_BINARY";
 const HTTP_ORIGIN: &str = "origin:";
 const HTTP_REFERRER: &str = "referer:";
-static MPV_PATH: LazyLock<String> = LazyLock::new(|| get_bin(MPV_BIN_NAME));
 static YTDLP_PATH: LazyLock<String> = LazyLock::new(|| find_macos_bin(YTDLP_BIN_NAME));
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum MpvSource {
+    Bundled,
+    System,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct MpvResolution {
+    path: PathBuf,
+    source: MpvSource,
+}
 
 pub async fn play(
     channel: Channel,
@@ -46,10 +62,7 @@ pub async fn play(
     record_path: Option<String>,
     state: State<'_, Mutex<AppState>>,
 ) -> Result<()> {
-    eprintln!(
-        "{} playing",
-        channel.url.as_ref().context("no channel url")?
-    );
+    channel.url.as_ref().context("no channel url")?;
     let source = channel
         .source_id
         .and_then(|id| {
@@ -59,7 +72,6 @@ pub async fn play(
         })
         .or(None);
     let args = get_play_args(&channel, record, record_path, &source)?;
-    eprintln!("with args: {:?}", args);
 
     if let Some(source) = source.as_ref() {
         _ = crate::utils::handle_max_streams(source, &state)
@@ -67,7 +79,8 @@ pub async fn play(
             .map_err(|e| log::log(format!("{:?}", e)));
     }
 
-    let mut cmd = Command::new(MPV_PATH.clone())
+    let mpv = resolve_mpv_binary()?;
+    let mut cmd = Command::new(&mpv.path)
         .args(args)
         .stdout(Stdio::piped())
         .kill_on_drop(true)
@@ -180,7 +193,7 @@ fn get_play_args(
         };
         args.push(format!("{ARG_RECORD}{path}"));
     }
-    if OS == "macos" && *MPV_PATH != MPV_BIN_NAME {
+    if OS == "macos" && resolve_mpv_binary()?.path != Path::new(MPV_BIN_NAME) {
         args.push(format!("{}{}", ARG_YTDLP_PATH, *YTDLP_PATH));
     }
     args.push(format!("{}{}", ARG_TITLE, channel.name));
@@ -203,6 +216,49 @@ fn get_play_args(
         args.append(&mut params);
     }
     Ok(args)
+}
+
+fn resolve_mpv_binary() -> Result<MpvResolution> {
+    let executable = current_exe().ok();
+    let system = var_os(MPV_OVERRIDE_ENV)
+        .map(PathBuf::from)
+        .or_else(|| which::which(MPV_BIN_NAME).ok());
+    let bundled = executable
+        .as_deref()
+        .map(bundled_mpv_candidates)
+        .into_iter()
+        .flatten();
+    choose_mpv_binary(bundled, system)
+}
+
+fn choose_mpv_binary(
+    mut bundled: impl Iterator<Item = PathBuf>,
+    system: Option<PathBuf>,
+) -> Result<MpvResolution> {
+    if let Some(path) = bundled.find(|path| path.is_file()) {
+        return Ok(MpvResolution {
+            path,
+            source: MpvSource::Bundled,
+        });
+    }
+    system
+        .filter(|path| path.is_file())
+        .map(|path| MpvResolution {
+            path,
+            source: MpvSource::System,
+        })
+        .context("TVCon player: no mpv binary found")
+}
+
+fn bundled_mpv_candidates(executable: &Path) -> impl Iterator<Item = PathBuf> {
+    let parent = executable.parent().unwrap_or_else(|| Path::new("."));
+    [
+        parent.join("../lib/TVCon/bin/mpv"),
+        parent.join("../lib/tvcon/bin/mpv"),
+        parent.join("../resources/bin/mpv"),
+        parent.join("bin/mpv"),
+    ]
+    .into_iter()
 }
 
 fn set_headers(
@@ -245,4 +301,44 @@ fn get_file_name() -> String {
     let current_time = Local::now();
     let formatted_time = current_time.format("%Y-%m-%d-%H-%M-%S").to_string();
     format!("{formatted_time}.mp4")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bundled_mpv_is_preferred_over_system_binary() {
+        let resolved = choose_mpv_binary(
+            [PathBuf::from("/bin/sh")].into_iter(),
+            Some(PathBuf::from("/bin/false")),
+        )
+        .expect("bundled candidate should resolve");
+
+        assert_eq!(resolved.path, PathBuf::from("/bin/sh"));
+        assert_eq!(resolved.source, MpvSource::Bundled);
+    }
+
+    #[test]
+    fn system_mpv_is_used_as_fallback() {
+        let resolved = choose_mpv_binary(
+            [PathBuf::from("/path/that/does/not/exist")].into_iter(),
+            Some(PathBuf::from("/bin/sh")),
+        )
+        .expect("system candidate should resolve");
+
+        assert_eq!(resolved.path, PathBuf::from("/bin/sh"));
+        assert_eq!(resolved.source, MpvSource::System);
+    }
+
+    #[test]
+    fn missing_mpv_returns_an_error() {
+        let error = choose_mpv_binary(
+            [PathBuf::from("/path/that/does/not/exist")].into_iter(),
+            None,
+        )
+        .expect_err("missing candidates should fail");
+
+        assert!(error.to_string().contains("no mpv binary found"));
+    }
 }

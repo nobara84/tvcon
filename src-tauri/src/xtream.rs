@@ -1,10 +1,10 @@
+use crate::category_selection::SelectionSet;
 use crate::log;
 use crate::media_type;
 use crate::source_type;
 use crate::sql;
 use crate::sql::insert_season;
 use crate::types::Channel;
-use crate::types::ChannelPreserve;
 use crate::types::EPG;
 use crate::types::Season;
 use crate::types::Source;
@@ -24,8 +24,8 @@ use rusqlite::Transaction;
 use serde::Deserialize;
 use serde::Serialize;
 use std::collections::HashMap;
-use std::str::FromStr;
-use tokio::join;
+use std::fmt;
+use std::time::Duration;
 use url::Url;
 
 const GET_LIVE_STREAMS: &str = "get_live_streams";
@@ -112,44 +112,111 @@ struct XtreamEPGItem {
     end: String,
 }
 
+// Only static operation names and structural details belong in IPC or logs.
+// In particular, reqwest errors may carry a URL, and Serde errors may quote
+// arbitrary strings from the provider's JSON.
+#[derive(Debug)]
+struct XtreamApiError {
+    operation: &'static str,
+    detail: String,
+    unsupported: bool,
+}
+
+impl fmt::Display for XtreamApiError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "Xtream ({}): {}", self.operation, self.detail)
+    }
+}
+
+impl std::error::Error for XtreamApiError {}
+
+fn api_error(operation: &'static str, detail: impl Into<String>) -> XtreamApiError {
+    XtreamApiError { operation, detail: detail.into(), unsupported: false }
+}
+
+pub(crate) fn diagnostic(error: &anyhow::Error) -> Option<String> {
+    error.downcast_ref::<XtreamApiError>().map(ToString::to_string)
+}
+
+fn is_unsupported(error: &anyhow::Error) -> bool {
+    error.downcast_ref::<XtreamApiError>().is_some_and(|e| e.unsupported)
+}
+
 fn build_xtream_url(source: &mut Source) -> Result<Url> {
-    let mut url = Url::parse(&source.url.clone().context("Missing URL")?)?;
-    source.url_origin = Some(
-        Url::from_str(&source.url.clone().unwrap())?
-            .origin()
-            .ascii_serialization(),
-    );
-    url.query_pairs_mut()
-        .append_pair(
-            "username",
-            &source.username.clone().context("Missing username")?,
-        )
-        .append_pair(
-            "password",
-            &source.password.clone().context("Missing password")?,
-        );
+    const SETUP: &str = "Serveradresse";
+    let address = source.url.as_deref().map(str::trim).filter(|s| !s.is_empty())
+        .ok_or_else(|| api_error(SETUP, "Serveradresse fehlt"))?;
+    let mut url = if address.contains("://") {
+        Url::parse(address)
+    } else {
+        Url::parse(&format!("http://{address}"))
+    }.map_err(|error| api_error(SETUP, format!("Ungültige URL ({error})")))?;
+    if !matches!(url.scheme(), "http" | "https") || !url.has_host() {
+        return Err(api_error(SETUP, "Eine HTTP- oder HTTPS-Adresse mit Host ist erforderlich").into());
+    }
+    let playlist_path = url.path().rsplit('/').next() == Some("get.php");
+    if url.path().ends_with('/') || playlist_path {
+        url.path_segments_mut().map_err(|_| api_error(SETUP, "Ungültiger API-Pfad"))?
+            .pop().push("player_api.php");
+    }
+    // Keep custom endpoints and their parameters. Replace credentials and the
+    // API action once, so a saved URL cannot override a new login or request.
+    let params: Vec<_> = url.query_pairs()
+        .filter(|(k, _)| !matches!(k.as_ref(), "username" | "password" | "action")
+            && !(playlist_path && matches!(k.as_ref(), "type" | "output")))
+        .map(|(k, v)| (k.into_owned(), v.into_owned())).collect();
+    url.set_fragment(None);
+    url.set_query(None);
+    if !params.is_empty() {
+        url.query_pairs_mut().extend_pairs(params);
+    }
+    source.url_origin = Some(url.origin().ascii_serialization());
+    source.url = Some(url.to_string());
+    let username = source.username.as_deref().filter(|s| !s.is_empty())
+        .ok_or_else(|| api_error("Authentifizierung", "Benutzername fehlt"))?;
+    let password = source.password.as_deref().filter(|s| !s.is_empty())
+        .ok_or_else(|| api_error("Authentifizierung", "Passwort fehlt"))?;
+    url.query_pairs_mut().append_pair("username", username).append_pair("password", password);
     Ok(url)
 }
 
+fn xtream_client(source: &Source) -> Result<Client> {
+    let user_agent = reqwest::header::HeaderValue::from_str(&get_user_agent_from_source(source)?)
+        .map_err(|_| api_error("HTTP-Client", "Ungültiger User-Agent"))?;
+    Ok(Client::builder()
+        .user_agent(user_agent)
+        .connect_timeout(Duration::from_secs(15))
+        // Reset on each successful read so large active downloads can finish.
+        .read_timeout(Duration::from_secs(90))
+        .build().map_err(|_| api_error("HTTP-Client", "Initialisierung fehlgeschlagen"))?)
+}
+
+const CATALOGS: [(u8, &str, &str); 3] = [
+    (media_type::LIVESTREAM, GET_LIVE_STREAM_CATEGORIES, GET_LIVE_STREAMS),
+    (media_type::MOVIE, GET_VOD_CATEGORIES, GET_VODS),
+    (media_type::SERIE, GET_SERIES_CATEGORIES, GET_SERIES),
+];
+
 /// Fetch only category metadata, with no stream requests or SQLite access.
 pub async fn analyze_categories(mut source: Source) -> Result<Vec<crate::types::ProviderCategory>> {
-    let url = build_xtream_url(&mut source).map_err(|_| anyhow!("Invalid Xtream source"))?;
-    let user_agent = get_user_agent_from_source(&source)?;
+    let url = build_xtream_url(&mut source)?;
+    let client = xtream_client(&source)?;
     let mut categories = Vec::new();
-    for (action, media_type) in [
-        (GET_LIVE_STREAM_CATEGORIES, media_type::LIVESTREAM),
-        (GET_VOD_CATEGORIES, media_type::MOVIE),
-        (GET_SERIES_CATEGORIES, media_type::SERIE),
-    ] {
-        let provider_categories =
-            get_xtream_http_data::<Vec<XtreamCategory>>(url.clone(), action, &user_agent)
-                .await
-                .map_err(|_| anyhow!("Unable to fetch Xtream categories"))?;
-        categories.extend(
-            provider_categories
-                .into_iter()
-                .map(|category| category_for_analysis(category, media_type)),
-        );
+    let mut unavailable = None;
+    for (media_type, action, _) in CATALOGS {
+        match get_xtream_http_data::<Vec<XtreamCategory>>(&client, url.clone(), action).await {
+            Ok(rows) => categories.extend(rows.into_iter().map(|c| category_for_analysis(c, media_type))),
+            Err(error) if is_unsupported(&error) => {
+                if let Some(message) = diagnostic(&error) {
+                    log::log(message);
+                }
+                unavailable.get_or_insert(error);
+            }
+            Err(error) => return Err(error),
+        }
+    }
+    if categories.is_empty() && let Some(error) = unavailable {
+        return Err(error);
     }
     Ok(categories)
 }
@@ -172,77 +239,185 @@ fn category_for_analysis(
 
 pub async fn get_xtream(mut source: Source, wipe: bool) -> Result<()> {
     let url = build_xtream_url(&mut source)?;
-    let user_agent = get_user_agent_from_source(&source)?;
-    let (live, live_cats, vods, vods_cats, series, series_cats) = join!(
-        get_xtream_http_data::<Vec<XtreamStream>>(url.clone(), GET_LIVE_STREAMS, &user_agent),
-        get_xtream_http_data::<Vec<XtreamCategory>>(
-            url.clone(),
-            GET_LIVE_STREAM_CATEGORIES,
-            &user_agent
-        ),
-        get_xtream_http_data::<Vec<XtreamStream>>(url.clone(), GET_VODS, &user_agent),
-        get_xtream_http_data::<Vec<XtreamCategory>>(url.clone(), GET_VOD_CATEGORIES, &user_agent),
-        get_xtream_http_data::<Vec<XtreamStream>>(url.clone(), GET_SERIES, &user_agent),
-        get_xtream_http_data::<Vec<XtreamCategory>>(
-            url.clone(),
-            GET_SERIES_CATEGORIES,
-            &user_agent
-        ),
-    );
-    let mut sql = sql::get_conn()?;
-    let tx = sql.transaction()?;
-    let mut channel_preserve: Vec<ChannelPreserve> = Vec::new();
-    if wipe {
-        channel_preserve =
-            sql::get_preserve(&tx, source.id.context("no source id")?).unwrap_or_default();
-        sql::wipe(&tx, source.id.context("Source should have id")?)?;
-    } else {
+    let client = xtream_client(&source)?;
+    let selections = match source.id {
+        Some(id) => SelectionSet::load(&*sql::get_conn()?, id, source.source_type)?,
+        None => SelectionSet::default(),
+    };
+
+    let requests = CATALOGS.into_iter()
+        .filter(|(kind, _, _)| selections.includes_media_type(*kind))
+        .map(|(kind, categories, streams)| {
+            let client = &client;
+            let url = url.clone();
+            async move {
+                let result = async {
+                    let categories = get_xtream_http_data(client, url.clone(), categories).await?;
+                    let streams = get_xtream_http_data(client, url, streams).await?;
+                    Ok((streams, categories))
+                }.await;
+                (kind, result)
+            }
+        });
+    let catalogs = join_all(requests).await;
+    let mut db = sql::get_conn()?;
+    let tx = db.transaction()?;
+    if !wipe {
         source.id = Some(sql::create_or_find_source_by_name(&tx, &source)?);
     }
-    let mut fail_count = 0;
-    live.and_then(|live| process_xtream(&tx, live, live_cats?, &source, media_type::LIVESTREAM))
-        .unwrap_or_else(|_| {
-            log::log("Failed to process live during Xtream import".to_string());
-            fail_count += 1;
-        });
-    vods.and_then(|vods: Vec<XtreamStream>| {
-        process_xtream(&tx, vods, vods_cats?, &source, media_type::MOVIE)
-    })
-    .unwrap_or_else(|_| {
-        log::log("Failed to process movies during Xtream import".to_string());
-        fail_count += 1;
-    });
-    series
-        .and_then(|series: Vec<XtreamStream>| {
-            process_xtream(&tx, series, series_cats?, &source, media_type::SERIE)
-        })
-        .unwrap_or_else(|_| {
-            log::log("Failed to process series during Xtream import".to_string());
-            fail_count += 1;
-        });
-    if fail_count > 2 {
-        match tx.rollback() {
-            Ok(_) => {}
-            Err(e) => log::log(format!("Failed to rollback tx: {:?}", e)),
-        }
-        return Err(anyhow::anyhow!("Too many Xtream requests failed"));
-    }
-    if wipe {
-        sql::restore_preserve(&tx, source.id.context("no source id")?, channel_preserve)?;
-    }
-    sql::analyze(&tx)?;
-    tx.commit()?;
-    Ok(())
+    import_catalogs(&tx, &source, wipe, catalogs)?;
+    tx.commit().context("category import commit")
 }
 
-async fn get_xtream_http_data<T>(mut url: Url, action: &str, user_agent: &String) -> Result<T>
+type Catalog = (Vec<XtreamStream>, Vec<XtreamCategory>);
+
+fn import_catalogs(
+    tx: &Transaction,
+    source: &Source,
+    wipe: bool,
+    catalogs: Vec<(u8, Result<Catalog>)>,
+) -> Result<()> {
+    let id = source.id.context("Missing source ID")?;
+    let selections = SelectionSet::load(tx, id, source.source_type)?;
+    let mut available = Vec::new();
+    let mut unavailable = None;
+    for (kind, _, _) in CATALOGS {
+        if selections.includes_media_type(kind) && !catalogs.iter().any(|(loaded, _)| *loaded == kind) {
+            anyhow::bail!("Category selection changed during download. Please retry the import.");
+        }
+    }
+    for (kind, result) in catalogs {
+        if !selections.includes_media_type(kind) {
+            continue;
+        }
+        match result {
+            Ok(catalog) => available.push((kind, catalog)),
+            Err(error) if is_unsupported(&error) && !selections.is_filtered() => {
+                // Older providers can omit whole catalog types. A missing response
+                // must never erase channels previously imported from that catalog.
+                let already_imported: bool = tx.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM channels WHERE source_id=? AND media_type=? AND series_id IS NULL)",
+                    (id, kind), |row| row.get(0)
+                )?;
+                if already_imported {
+                    return Err(error);
+                }
+                if let Some(message) = diagnostic(&error) {
+                    log::log(message);
+                }
+                unavailable.get_or_insert(error);
+            }
+            Err(error) => return Err(error),
+        }
+    }
+    if available.iter().all(|(_, (streams, _))| streams.is_empty()) && let Some(error) = unavailable {
+        return Err(error);
+    }
+    let preserve = if wipe {
+        let preserve = sql::get_preserve(tx, id)?;
+        sql::wipe(tx, id).context("category import wipe")?;
+        preserve
+    } else {
+        Vec::new()
+    };
+    for (kind, (streams, categories)) in available {
+        process_xtream(tx, streams, categories, source, kind, &selections)?;
+    }
+    if wipe {
+        sql::restore_preserve(tx, id, preserve)?;
+    }
+    sql::analyze(tx)
+}
+
+async fn get_xtream_http_data<T>(client: &Client, mut url: Url, action: &'static str) -> Result<T>
 where
     T: serde::de::DeserializeOwned,
 {
-    let client = Client::builder().user_agent(user_agent).build()?;
     url.query_pairs_mut().append_pair("action", action);
-    let data = client.get(url).send().await?.json::<T>().await?;
-    Ok(data)
+    request_json(client, url, action).await
+}
+
+fn transport_error(operation: &'static str, err: reqwest::Error) -> XtreamApiError {
+    let detail = if err.is_timeout() {
+        "Zeitüberschreitung"
+    } else if err.is_redirect() {
+        "HTTP-Weiterleitung fehlgeschlagen"
+    } else if err.is_connect() {
+        "Verbindungsaufbau fehlgeschlagen"
+    } else if err.is_body() || err.is_decode() {
+        "HTTP-Antwort konnte nicht vollständig gelesen werden"
+    } else {
+        "HTTP-Anfrage fehlgeschlagen"
+    };
+    // ErrorKind is a fixed enumeration. Do not include an OS or TLS error's text.
+    let mut cause = std::error::Error::source(&err);
+    while let Some(error) = cause {
+        if let Some(io) = error.downcast_ref::<std::io::Error>() {
+            return api_error(operation, format!("{detail} ({:?})", io.kind()));
+        }
+        cause = error.source();
+    }
+    api_error(operation, detail)
+}
+
+async fn request_json<T: serde::de::DeserializeOwned>(
+    client: &Client,
+    url: Url,
+    operation: &'static str,
+) -> Result<T> {
+    let response = client.get(url).send().await.map_err(|err| transport_error(operation, err))?;
+    let status = response.status();
+    if !status.is_success() {
+        let mut err = api_error(operation, format!("HTTP {}", status.as_u16()));
+        err.unsupported = matches!(status.as_u16(), 404 | 405 | 501);
+        return Err(err.into());
+    }
+    let bytes = response.bytes().await.map_err(|err| transport_error(operation, err))?;
+    let body = bytes.strip_prefix(&[0xef, 0xbb, 0xbf]).unwrap_or(&bytes);
+    match body.iter().find(|c| !c.is_ascii_whitespace()) {
+        None => {
+            let mut err = api_error(operation, format!("HTTP {} mit leerer Antwort", status.as_u16()));
+            err.unsupported = true;
+            Err(err.into())
+        }
+        Some(b'<') => Err(api_error(operation, format!("HTTP {} enthält HTML/XML statt JSON", status.as_u16())).into()),
+        _ => serde_json::from_slice(body).map_err(|error| {
+            let reason = match error.classify() {
+                serde_json::error::Category::Eof => "Unvollständiges JSON",
+                serde_json::error::Category::Data => "Unerwartete JSON-Datenstruktur",
+                _ => "Ungültiges JSON",
+            };
+            api_error(operation, format!("{reason} (Zeile {}, Spalte {})", error.line(), error.column())).into()
+        })
+    }
+}
+
+pub async fn check_authentication(mut source: Source) -> Result<()> {
+    const AUTH: &str = "Authentifizierung";
+    let url = build_xtream_url(&mut source)?;
+    let client = xtream_client(&source)?;
+    let data: serde_json::Value = request_json(&client, url, AUTH).await?;
+    let user = data.get("user_info").and_then(|u| u.as_object())
+        .ok_or_else(|| api_error(AUTH, "JSON-Antwort enthält kein user_info-Objekt"))?;
+    let auth = user.get("auth").and_then(|v| v.as_bool().or_else(|| {
+        match get_serde_json_u64(v) {
+            Some(0) => Some(false),
+            Some(1) => Some(true),
+            _ => None,
+        }
+    }));
+    let status = user.get("status").and_then(|s| s.as_str()).unwrap_or_default().trim();
+    let inactive = ["Banned", "Disabled", "Expired", "Inactive"]
+        .into_iter().find(|s| status.eq_ignore_ascii_case(s));
+    if let Some(inactive) = inactive {
+        return Err(api_error(AUTH, format!("Kontostatus {inactive}")).into());
+    }
+    match auth {
+        Some(true) => Ok(()),
+        Some(false) => Err(api_error(AUTH, "Zugangsdaten abgelehnt (auth=0)").into()),
+        None if status.eq_ignore_ascii_case("Active") => Ok(()),
+        None => Err(api_error(AUTH, "JSON-Antwort enthält keinen gültigen Anmeldestatus").into()),
+    }
 }
 
 fn process_xtream(
@@ -251,43 +426,30 @@ fn process_xtream(
     cats: Vec<XtreamCategory>,
     source: &Source,
     stream_type: u8,
+    selections: &SelectionSet,
 ) -> Result<()> {
-    let selections = crate::category_selection::SelectionSet::load(
-        tx,
-        source.id.context("no source id")?,
-        source.source_type,
-    )?;
+    let id = source.id.context("Missing source ID")?;
     let cats: HashMap<String, String> = cats
         .into_iter()
-        .filter_map(|f| {
-            let category_id = get_serde_json_string(&f.category_id);
-            category_id.map(|cid| (cid, f.category_name))
-        })
+        .filter_map(|category| get_serde_json_string(&category.category_id).map(|id| (id, category.category_name)))
         .collect();
-    let mut groups: HashMap<String, i64> = HashMap::new();
-    for live in streams {
-        let provider_id = live
-            .category_id
-            .as_str()
-            .map(str::to_owned)
-            .or_else(|| live.category_id.as_u64().map(|id| id.to_string()));
+    let mut groups = HashMap::new();
+    for stream in streams {
+        let provider_id = get_serde_json_string(&stream.category_id);
         if !selections.includes(stream_type, provider_id.as_deref()) {
             continue;
         }
-        let category_name = get_cat_name(&cats, get_serde_json_string(&live.category_id));
-        convert_xtream_live_to_channel(live, &source, stream_type.clone(), category_name)
-            .and_then(|mut channel| {
-                sql::set_channel_group_id(
-                    &mut groups,
-                    &mut channel,
-                    &tx,
-                    source.id.as_ref().unwrap(),
-                )
-                .unwrap_or_else(|e| log::log(format!("{:?}", e)));
-                sql::insert_channel(&tx, channel)?;
-                Ok(())
-            })
-            .unwrap_or_else(|e| log::log(format!("{:?}", e)));
+        let category_name = get_cat_name(&cats, provider_id);
+        // Keep accepting playlists with individual malformed stream records.
+        let mut channel = match convert_xtream_live_to_channel(stream, source, stream_type, category_name) {
+            Ok(channel) => channel,
+            Err(error) => {
+                log::log(format!("Skipping invalid Xtream stream: {error}"));
+                continue;
+            }
+        };
+        sql::set_channel_group_id(&mut groups, &mut channel, tx, &id).context("category import group")?;
+        sql::insert_channel(tx, channel).context("category import channel")?;
     }
     Ok(())
 }
@@ -343,22 +505,24 @@ fn get_url(
     stream_type: u8,
     extension: Option<String>,
 ) -> Result<String> {
-    Ok(format!(
-        "{}/{}/{}/{}/{}.{}",
-        source.url_origin.clone().unwrap(),
-        get_media_type_string(stream_type)?,
-        source.username.clone().unwrap(),
-        source.password.clone().unwrap(),
-        stream_id,
-        extension.unwrap_or(LIVE_STREAM_EXTENSION.to_string())
-    ))
+    let mut url = Url::parse(source.url_origin.as_deref().context("Missing server origin")?)?;
+    let filename = format!("{stream_id}.{}", extension.as_deref().unwrap_or(LIVE_STREAM_EXTENSION));
+    url.path_segments_mut()
+        .map_err(|_| anyhow!("Invalid stream origin"))?
+        .extend([
+            get_media_type_string(stream_type)?,
+            source.username.as_deref().context("Missing username")?,
+            source.password.as_deref().context("Missing password")?,
+            &filename,
+        ]);
+    Ok(url.into())
 }
 
-fn get_media_type_string(stream_type: u8) -> Result<String> {
+fn get_media_type_string(stream_type: u8) -> Result<&'static str> {
     match stream_type {
-        media_type::LIVESTREAM => Ok("live".to_string()),
-        media_type::MOVIE => Ok("movie".to_string()),
-        media_type::SERIE => Ok("series".to_string()),
+        media_type::LIVESTREAM => Ok("live"),
+        media_type::MOVIE => Ok("movie"),
+        media_type::SERIE => Ok("series"),
         _ => Err(anyhow!("Invalid stream_type")),
     }
 }
@@ -375,11 +539,11 @@ pub async fn get_episodes(channel: Channel) -> Result<()> {
     }
     let mut source = sql::get_source_from_id(channel.source_id.context("no source id")?)?;
     let mut url = build_xtream_url(&mut source)?;
-    let user_agent = get_user_agent_from_source(&source)?;
+    let client = xtream_client(&source)?;
     url.query_pairs_mut()
         .append_pair("series_id", &series_id.to_string());
     let mut series =
-        get_xtream_http_data::<XtreamSeries>(url, GET_SERIES_INFO, &user_agent).await?;
+        get_xtream_http_data::<XtreamSeries>(&client, url, GET_SERIES_INFO).await?;
     let mut episodes: Vec<XtreamEpisode> = series
         .episodes
         .into_values()
@@ -415,7 +579,7 @@ fn insert_episodes(
     sql::do_tx(|tx| {
         for episode in episodes {
             match insert_episode(
-                episode.clone(),
+                episode,
                 source,
                 tx,
                 &mut seasons_db,
@@ -423,7 +587,7 @@ fn insert_episodes(
                 series_id,
                 default_season_image.clone(),
             )
-            .with_context(|| format!("Failed to insert episode {:?}", episode))
+            .context("Failed to insert Xtream episode")
             {
                 Ok(_) => (),
                 Err(e) => {
@@ -564,10 +728,10 @@ fn episode_to_channel(
 pub async fn get_epg(channel: Channel) -> Result<Vec<EPG>> {
     let mut source = sql::get_source_from_id(channel.source_id.context("no source id")?)?;
     let mut url = build_xtream_url(&mut source)?;
-    let user_agent = get_user_agent_from_source(&source)?;
+    let client = xtream_client(&source)?;
     let stream_id = channel.stream_id.context("No stream id")?.to_string();
     url.query_pairs_mut().append_pair("stream_id", &stream_id);
-    let epg: XtreamEPG = get_xtream_http_data(url, GET_EPG, &user_agent).await?;
+    let epg: XtreamEPG = get_xtream_http_data(&client, url, GET_EPG).await?;
     let url = get_timeshift_url_base(&source)?;
     let current_time = Local::now();
     let mut otv_epgs = Vec::new();
@@ -701,6 +865,17 @@ mod category_analysis_tests {
 mod selection_import_tests {
     use super::*;
     use crate::category_selection::{CategorySelection, replace, test_db};
+
+    #[test]
+    fn playback_keeps_the_port_and_encodes_credentials_as_path_segments() {
+        let source: Source = serde_json::from_value(serde_json::json!({
+            "name": "Test", "source_type": 2, "enabled": true,
+            "url_origin": "http://example.invalid:8080", "username": "a/b", "password": "#?%"
+        })).unwrap();
+        let live = get_url("7".into(), &source, media_type::LIVESTREAM, None).unwrap();
+        assert_eq!(live, "http://example.invalid:8080/live/a%2Fb/%23%3F%25/7.ts");
+    }
+
     #[test]
     fn filters_before_xtream_conversion_and_group_insertion() {
         let mut conn = test_db();
@@ -730,7 +905,8 @@ mod selection_import_tests {
                 {"category_id":"43", "category_name":"Excluded group"}
             ]))
             .unwrap();
-            process_xtream(&tx, streams, cats, &source, media_type).unwrap();
+            let selections = SelectionSet::load(&tx, 2, source_type::XTREAM).unwrap();
+            process_xtream(&tx, streams, cats, &source, media_type, &selections).unwrap();
         }
         assert_eq!(
             tx.query_row("SELECT COUNT(*) FROM channels", [], |row| row

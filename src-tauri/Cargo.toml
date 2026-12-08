@@ -1,9 +1,10 @@
 [package]
 name = "tvcon"
 version = "1.9.1"
-description = "Fast And Powerful IPTV App"
-authors = ["Frédéric Lachapelle"]
-license = ""
+description = "TVCon IPTV desktop application"
+authors = ["TVCon contributors"]
+# Original authorship and GPL provenance are preserved in ../legal/ATTRIBUTION.md.
+license = "GPL-2.0-only"
 repository = ""
 edition = "2024"
 rust-version = "1.91.1"

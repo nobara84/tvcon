@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <rect x="16" y="16" width="480" height="480" rx="72" fill="#111820"/>
+  <rect x="80" y="88" width="352" height="238" rx="20" fill="none" stroke="#67d7d0" stroke-width="24"/>
+  <path d="M210 350h92m-46-24v24" fill="none" stroke="#67d7d0" stroke-width="20"/>
+  <path d="M224 158l100 50-100 50z" fill="#67d7d0"/>
+  <text x="256" y="432" text-anchor="middle" font-family="DejaVu Sans,sans-serif" font-weight="bold" font-size="70" fill="#edf2f6">TVCon</text>
+</svg>

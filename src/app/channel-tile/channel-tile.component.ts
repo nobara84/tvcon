@@ -95,7 +95,7 @@ export class ChannelTileComponent implements OnDestroy, AfterViewInit {
       return;
     }
     if (
-      this.channel?.media_type == MediaType.serie ||
+      (this.channel?.media_type == MediaType.serie && this.channel?.episode_num == null) ||
       this.channel?.media_type == MediaType.group ||
       this.channel?.media_type == MediaType.season
     ) {
@@ -140,7 +140,7 @@ export class ChannelTileComponent implements OnDestroy, AfterViewInit {
       this.error.handleError(e);
     }
     invoke("add_last_watched", { id: this.channel?.id }).catch((e) => {
-      console.error(e);
+      console.error("TVCon operation failed");
       this.error.handleError(e);
     });
     this.starting = false;
@@ -224,7 +224,8 @@ export class ChannelTileComponent implements OnDestroy, AfterViewInit {
   }
 
   isMovie() {
-    return this.channel?.media_type == MediaType.movie;
+    return this.channel?.media_type == MediaType.movie ||
+      (this.channel?.media_type == MediaType.serie && this.channel.episode_num != null);
   }
 
   isLivestream() {

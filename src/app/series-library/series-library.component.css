@@ -1,0 +1,26 @@
+:host { display:flex; flex-direction:column; min-width:0; min-height:0; padding:18px; color:#edf2f6; }
+.heading { display:flex; align-items:center; gap:12px; margin-bottom:14px; }
+h1,h2 { font-size:20px; margin:0; }
+h1 { flex:1; }
+button { background:transparent; border:1px solid #2a3846; border-radius:4px; color:#bccad7; padding:8px 12px; }
+button:hover,button.active { background:#23414b; border-color:#53c9c4; color:#edf2f6; }
+button:focus-visible { outline:2px solid #76e4de; outline-offset:-2px; }
+.covers,.episodes { flex:1; min-height:0; }
+.cover-row { display:grid; gap:16px; padding:4px 4px 16px; box-sizing:border-box; }
+.cover-wrap { position:relative; min-height:0; }
+.cover { width:100%; height:100%; display:flex; flex-direction:column; padding:0; overflow:hidden; position:relative; background:#1c2630; }
+.art { min-height:0; flex:1; width:100%; background:#111920; display:flex; align-items:center; justify-content:center; }
+.art img { width:100%; height:100%; object-fit:contain; }
+.art span,.detail-art span { color:#627485; font-size:40px; }
+.title { height:58px; padding:8px 10px; text-align:left; overflow:hidden; width:100%; }
+.favorite { position:absolute; top:8px; right:8px; color:#ffc107; background:#111920cc; font-size:20px; padding:4px 8px; }
+.status { min-height:32px; text-align:center; color:#aab9c8; font-size:13px; }
+.detail { display:grid; grid-template-columns:220px minmax(0,1fr); gap:24px; flex:1; min-height:0; }
+aside,.episode-pane { display:flex; flex-direction:column; min-height:0; gap:12px; }
+.detail-art { height:280px; background:#111920; display:flex; justify-content:center; align-items:center; }
+.detail-art img { width:100%; height:100%; object-fit:contain; }
+.seasons { flex:1; min-height:88px; }
+.season { width:100%; height:44px; text-align:left; }
+.episode { height:96px; box-sizing:border-box; padding-bottom:8px; }
+.episode-number { display:block; height:16px; font-size:12px; color:#91a5b7; }
+@media(max-width:700px) { :host { padding:10px; } .detail { grid-template-columns:120px minmax(0,1fr); gap:12px; } .detail-art { height:160px; } .heading { flex-wrap:wrap; } }

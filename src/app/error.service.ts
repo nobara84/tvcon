@@ -3,7 +3,7 @@ import { NgbModal } from "@ng-bootstrap/ng-bootstrap";
 import { ToastrService } from "ngx-toastr";
 import { ErrorModalComponent } from "./error-modal/error-modal.component";
 import { take } from "rxjs";
-import { publicDir } from "@tauri-apps/api/path";
+import { redactError } from "./error-redaction";
 
 @Injectable({
   providedIn: "root",
@@ -15,12 +15,13 @@ export class ErrorService {
   ) {}
 
   public handleError(e: any, message?: string) {
-    let error = e as string;
+    const error = redactError(e);
+    const safeMessage = message ? redactError(message) : undefined;
     console.error(error);
     this.toastr
       .error(
-        message
-          ? message + ". Click here for more info"
+        safeMessage
+          ? safeMessage + ". Click here for more info"
           : "An error occured. Click here for more info",
       )
       .onTap.pipe(take(1))

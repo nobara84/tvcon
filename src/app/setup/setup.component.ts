@@ -10,6 +10,7 @@ import { open } from "@tauri-apps/plugin-dialog";
 import { ConfirmModalComponent } from "./confirm-modal/confirm-modal.component";
 import { MemoryService } from "../memory.service";
 import { ErrorService } from "../error.service";
+import { redactError } from "../error-redaction";
 import { ConfirmDeleteModalComponent } from "../confirm-delete-modal/confirm-delete-modal.component";
 
 @Component({
@@ -77,9 +78,13 @@ export class SetupComponent {
     } else if (this.source.source_type === SourceType.M3ULink) {
       this.source.url = this.source.url?.trim();
       this.removeUnusedFieldsFromSource();
-    } else {
-      try { await this.prepareXtream(); }
-      catch { this.toastr.error("Xtream-Konfiguration prüfen."); return; }
+    } else if (this.source.source_type === SourceType.Xtream) {
+      this.loading = true;
+      try {
+        if (!(await this.prepareXtream())) return;
+      } finally {
+        this.loading = false;
+      }
     }
     const ref = this.modalService.open(CategorySelectionComponent, { size: "xl", windowClass: "tvcon-category-dialog", backdrop: "static", keyboard: false });
     ref.componentInstance.source = { ...this.source };
@@ -186,38 +191,33 @@ export class SetupComponent {
     this.loading = false;
   }
 
-  async prepareXtream() {
+  private async prepareXtream(): Promise<boolean> {
     this.source.use_tvg_id = undefined;
     this.source.url = this.source.url?.trim();
     this.source.username = this.source.username?.trim();
     this.source.password = this.source.password?.trim();
-    if (!this.source?.url?.startsWith("http://") && !this.source?.url?.startsWith("https://")) {
-      this.source.url = `http://${this.source.url}`;
-      this.toastr.info("Since the given URL lacked a protocol, http was assumed");
-    }
-    let url = new URL(this.source.url);
-    if (url.pathname == "/") {
-      let result = await this.modalService.open(ConfirmModalComponent, {
-        keyboard: false,
-        backdrop: "static",
-      }).result;
-      if (result == "correct") {
-        url.pathname = "/player_api.php";
-        this.source.url = url.toString();
-      }
+    try {
+      await invoke("check_xtream_auth", { source: this.source });
+      return true;
+    } catch (error) {
+      const ref = this.modalService.open(ConfirmModalComponent, { backdrop: "static" });
+      ref.componentInstance.diagnostic = redactError(error);
+      return ref.result.then(result => result === "ignore", () => false);
     }
   }
 
   async getXtream() {
+    if (this.loading) return;
     this.loading = true;
-    await this.prepareXtream();
     try {
+      if (!(await this.prepareXtream())) return;
       await invoke("get_xtream", { source: this.source });
       this.success();
     } catch (e) {
-      this.error.handleError(e, "Invalid URL or credentials. Please try again");
+      this.error.handleError(e, "Xtream import failed");
+    } finally {
+      this.loading = false;
     }
-    this.loading = false;
   }
 
   async nuke() {

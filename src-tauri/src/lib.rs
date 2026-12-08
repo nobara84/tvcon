@@ -29,6 +29,8 @@ pub mod media_type;
 pub mod mpv;
 pub mod network_status;
 pub mod restream;
+pub mod series_library;
+pub mod series_parser;
 pub mod settings;
 pub mod share;
 pub mod sort_type;
@@ -61,6 +63,10 @@ pub fn run() {
         .plugin(tauri_plugin_clipboard_manager::init())
         .plugin(tauri_plugin_dialog::init())
         .invoke_handler(tauri::generate_handler![
+            series_library::search_series_library,
+            series_library::series_seasons,
+            series_library::series_episodes,
+            series_library::set_series_favorite,
             network_status::get_network_status,
             analyze_source,
             get_source_category_selections,
@@ -74,6 +80,7 @@ pub fn run() {
             update_settings,
             search,
             bulk_update,
+            check_xtream_auth,
             get_xtream,
             refresh_source,
             get_episodes,
@@ -207,7 +214,7 @@ fn build_tray_icon(app: &mut tauri::App) -> anyhow::Result<()> {
 }
 
 fn map_err_frontend(e: Error) -> String {
-    return format!("{:?}", e);
+    return crate::log::redact(&format!("{:?}", e));
 }
 
 #[tauri::command(async)]
@@ -218,6 +225,58 @@ fn get_source_category_selections(
         .map_err(|_| "Unable to load category selections".to_string())
 }
 
+// Only structural diagnostics cross IPC or reach logs. Raw errors may contain
+// provider URLs, HTTP headers or SQLite values supplied by a trigger.
+fn category_error(stage: &str, error: anyhow::Error) -> String {
+    if let Some(message) = xtream::diagnostic(&error) {
+        return message;
+    }
+    let stage = error
+        .chain()
+        .find_map(|cause| match cause.to_string().as_str() {
+            "category download request" => Some("download-request"),
+            "category download status" => Some("download-status"),
+            "category download body" => Some("download-body"),
+            "category download cache" => Some("download-cache"),
+            "category import wipe" => Some("import-wipe"),
+            "category import series" => Some("import-series"),
+            "category import channel" => Some("import-channel"),
+            "category import group" => Some("import-group"),
+            "category import commit" => Some("import-commit"),
+            _ => None,
+        })
+        .unwrap_or(stage);
+    let mut detail = "operation".to_string();
+    for cause in error.chain() {
+        if let Some(sqlite) = cause.downcast_ref::<rusqlite::Error>() {
+            detail = match sqlite {
+                rusqlite::Error::SqliteFailure(code, _) => format!("sqlite:{}", code.extended_code),
+                _ => "sqlite".into(),
+            };
+            break;
+        }
+        if let Some(http) = cause.downcast_ref::<reqwest::Error>() {
+            detail = if let Some(status) = http.status() {
+                format!("http:{}", status.as_u16())
+            } else if http.is_timeout() {
+                "timeout".into()
+            } else if http.is_connect() {
+                "connection".into()
+            } else {
+                "http".into()
+            };
+            break;
+        }
+        if let Some(io) = cause.downcast_ref::<std::io::Error>() {
+            detail = format!("io:{:?}", io.kind());
+            break;
+        }
+    }
+    let diagnostic = format!("TVCON_CATEGORY:{stage}:{detail}");
+    eprintln!("{diagnostic}");
+    diagnostic
+}
+
 // An empty array explicitly clears the filter. Replacement is one transaction.
 #[tauri::command(async)]
 fn set_source_category_selections(
@@ -225,7 +284,7 @@ fn set_source_category_selections(
     selections: Vec<category_selection::CategorySelection>,
 ) -> Result<(), String> {
     sql::do_tx(|tx| category_selection::replace(tx, source_id, selections))
-        .map_err(|_| "Unable to save category selections".to_string())
+        .map_err(|error| category_error("save", error))
 }
 
 #[tauri::command(async)]
@@ -234,17 +293,17 @@ fn create_source_with_categories(
     selections: Vec<category_selection::CategorySelection>,
 ) -> Result<i64, String> {
     sql::do_tx(|tx| category_selection::create_source(tx, &source, selections))
-        .map_err(|_| "Unable to create source with category selections".to_string())
+        .map_err(|error| category_error("create", error))
 }
 
 // Use saved source configuration and avoid returning credential-bearing request errors.
 #[tauri::command]
 async fn import_source_categories(source_id: i64) -> Result<(), String> {
-    let source = sql::get_source_from_id(source_id)
-        .map_err(|_| "Unable to load source for import".to_string())?;
+    let source =
+        sql::get_source_from_id(source_id).map_err(|error| category_error("load", error))?;
     utils::refresh_source(source)
         .await
-        .map_err(|_| "Unable to import source categories".to_string())
+        .map_err(|error| category_error("import", error))
 }
 
 /// Accepts an unsaved Source; never imports or refreshes it.
@@ -323,10 +382,17 @@ fn bulk_update(filters: Filters, action: u8) -> Result<(), String> {
 }
 
 #[tauri::command]
+async fn check_xtream_auth(source: Source) -> Result<(), String> {
+    xtream::check_authentication(source)
+        .await
+        .map_err(|error| category_error("auth", error))
+}
+
+#[tauri::command]
 async fn get_xtream(source: Source) -> Result<(), String> {
     xtream::get_xtream(source, false)
         .await
-        .map_err(map_err_frontend)
+        .map_err(|error| category_error("import", error))
 }
 
 #[tauri::command]
@@ -502,7 +568,7 @@ fn channel_exists(name: String, url: String, source_id: i64) -> Result<bool, Str
 
 #[tauri::command(async)]
 fn update_source(source: Source) -> Result<(), String> {
-    sql::update_source(source).map_err(map_err_frontend)
+    sql::update_source(source).map_err(|error| category_error("source", error))
 }
 
 #[tauri::command]
@@ -646,4 +712,23 @@ async fn cancel_play(
 #[tauri::command]
 async fn get_all_expiries() -> Result<HashMap<i64, i64>, String> {
     xtream::get_all_expiries().await.map_err(map_err_frontend)
+}
+
+#[cfg(test)]
+mod category_error_tests {
+    #[test]
+    fn diagnostics_never_include_error_text_or_secrets() {
+        let error = anyhow::Error::new(rusqlite::Error::SqliteFailure(
+            rusqlite::ffi::Error::new(19),
+            Some("https://secret.invalid/password token header".into()),
+        ));
+        assert_eq!(
+            super::category_error("save", error),
+            "TVCON_CATEGORY:save:sqlite:19"
+        );
+        assert_eq!(
+            super::category_error("import", anyhow::anyhow!("https://secret.invalid/password")),
+            "TVCON_CATEGORY:import:operation"
+        );
+    }
 }

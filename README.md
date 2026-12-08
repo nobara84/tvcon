@@ -1,121 +1,44 @@
 # TVCon
 
-TVCon is a fork of Fred TV (formerly Open TV), created by Frédéric Lachapelle. The existing GPL-2.0 license and upstream attribution are preserved.
+TVCon is a GPL-2.0 IPTV desktop application for live television, movies and series.
+Playback uses an external mpv player. The Angular frontend and Tauri/Rust backend
+support M3U and Xtream sources, pre-import category analysis and selected-category imports.
 
-TVCon uses the application identifier `de.tvcon.app` and its own runtime directories via `ProjectDirs::from("de", "tvcon", "tvcon")`. It starts with a separate database and does not migrate or modify an installed Fred TV/Open TV database. Default recordings are stored in the `tvcon` folder under your Videos directory.
+## Development
 
-The Angular project remains `open-tv`, with output in `dist/open-tv/browser`, matching Tauri configuration. The documentation below, including download links, Docker images, screenshots, and name disclaimer, is retained from upstream and refers to Fred TV/Open TV rather than a published TVCon release.
+Install Node.js/npm, Rust and the platform's Tauri prerequisites. Playback requires mpv;
+recording/download tools may also require ffmpeg and yt-dlp.
+Use npm with the maintained `package-lock.json`; the stale second package-manager lock was removed.
 
-<a href="https://apps.microsoft.com/detail/9PBWX3RKR1QX?launch=true&mode=mini">
-	<img src="https://get.microsoft.com/images/en-us%20dark.svg" width="350"/>
-</a>
-<a href="https://flathub.org/apps/dev.fredol.open-tv">
-  <img src="https://dl.flathub.org/assets/badges/flathub-badge-en.svg" width="300"/>
-</a>
-<a href="https://aur.archlinux.org/packages/open-tv-bin">
-  <img src="https://raw.githubusercontent.com/Fredolx/open-tv/refs/heads/main/readme_imgs/aur-open-tv.svg" width="350" />
-</a>
-<a href="https://apps.apple.com/ca/app/open-tv-open-source-iptv/id6742751800">
-  <img src="https://raw.githubusercontent.com/Fredolx/open-tv/refs/heads/main/readme_imgs/app-store.svg" width=300 />
-</a>
-<a href="https://play.google.com/store/apps/details?id=dev.fredol.open_tv">
-  <img src="https://raw.githubusercontent.com/Fredolx/open-tv/refs/heads/main/readme_imgs/gplay.png">
-</a>
-
-![Image of the app](https://github.com/Fredolx/open-tv/blob/main/screenshots/demo1.png)
-
-## Features:
-- Import your IPTV channels from any source (M3U File, M3U link, Xtream) 🗃️
-- Record while watching 🎥
-- Multi IPTV sources 🎊
-- Control the UI from a TV remote 📺
-- Super low RAM usage, crazy speeds, and instant search 🚅
-- Refresh your sources when you need it 🔄
-- Add channels to favorites 🌟
-- Make your own custom channels
-- Share your custom channels with friends
-- Re-stream channels to friends or other devices (phone, tv)
-
-## Prerequisites
-If you are on Windows or use the flatpak on Linux; SKIP THIS PART. 
-
-The app depends on mpv, ffmpeg and yt-dlp. 
-If you are on MacOS, you must use Brew or MacPorts to install those dependencies. 
-
-On Fedora, you must add rpmfusion to install those packages.
-
-On Debian or LTS distro, I would strongly suggest using a backport for yt-dlp.
-
-The Windows build **comes with mpv included** (.msi), but you can still install mpv from a package manager of your choice to always have the latest version installed
-
-```
-brew install mpv ffmpeg yt-dlp #MacOS
-sudo dnf install mpv ffmpeg yt-dlp #Fedora
-sudo zypper install mpv ffmpeg yt-dlp #OpenSUSE
-sudo pacman -Syu mpv ffmpeg yt-dlp #Arch
-sudo apt install mpv ffmpeg yt-dlp #Debian/Ubuntu
-scoop install mpv ffmpeg yt-dlp # Windows
-choco install mpv ffmpeg yt-dlp # Windows alternative
+```sh
+npm ci
+npm run tauri -- dev
 ```
 
-## Docker
-You can install Fred TV using Docker. It wouldn't necessarily be the recommended way to install it, but it's now possible.
-You should always install Fred TV from either Releases or Flatpak on Linux.
+The Angular project is `tvcon`; production output is `dist/tvcon/browser`, matching
+`src-tauri/tauri.conf.json`.
 
-For Nvidia GPUs:
-```
-docker run --rm -it \
-  --net=host \
-  --env="DISPLAY" \
-  --volume="/tmp/.X11-unix:/tmp/.X11-unix:rw" \
-  --volume="$HOME/.Xauthority:/root/.Xauthority:rw" \
-  --volume="$HOME/.local/share/open-tv:/root/.local/share/open-tv" \
-  --gpus all \
-  ghcr.io/fredolx/open-tv:latest
-```
-For everyone else (Intel, AMD):
-```
-docker run --rm -it \
-  --net=host \
-  --env="DISPLAY" \
-  --volume="/tmp/.X11-unix:/tmp/.X11-unix:rw" \
-  --volume="$HOME/.Xauthority:/root/.Xauthority:rw" \
-  --volume="$HOME/.local/share/open-tv:/root/.local/share/open-tv" \
-  --device /dev/dri \
-  ghcr.io/fredolx/open-tv:latest
+```sh
+npm run ng -- build --configuration production
+cargo check --locked --manifest-path src-tauri/Cargo.toml
+cargo test --locked --lib --manifest-path src-tauri/Cargo.toml
+node tests/series-state.cjs
+node tests/player-safety.cjs
 ```
 
+TVCon uses application identifier `de.tvcon.app` and separate runtime directories via
+`ProjectDirs::from("de", "tvcon", "tvcon")`. Existing installations of other applications
+are not migrated or modified. Default recordings use the `tvcon` folder under Videos.
 
-## Feedback
-Feel free to submit any kind of feedback by creating a new issue.
+## Player settings and privacy
 
-## Hotkeys
-* F1: Help
-* Ctrl + a: Show all channels
-* Ctrl + s: Show categories
-* Ctrl + d: Show favorites
-* Ctrl + f: Search
-* Ctrl + q: Enable/Disable livestreams
-* Ctrl + w: Enable/Disable movies
-* Ctrl + e: Enable/Disable series
-* Backspace/Esc: Go back
-* Arrow keys/Tab/Shift+Tab: Navigation
+Global MPV Parameters are appended last, allowing explicit overrides of TVCon defaults.
+Live-TV disables automatic playlist looping and resume; VOD retains position saving.
+The optional safe player diagnostics setting is off by default and records only status classes.
+User-supplied mpv log-file options are handled directly by mpv, outside TVCon's output redaction.
+Do not share unredacted external player logs or provider credentials.
 
-If you have a tv remote or air mouse that has slightly different bindings for general nav (back, up, down, left, right),
-please open an issue and I will add them if it's feasible. Otherwise, you can still use hwdb to make them match Fred TV's bindings.
+## License
 
-## Settings explained
-
-**Stream Caching**
-
-Why enabling:
-  - If you have a slow internet connection/IPTV provider causing the stream to pause often
-
-Why disabling: 
-  - If the stream often drops completely. It will prevent the stream from jumping too far ahead/behind
-  - If you have a good internet/provider and want lower latency
-  - Can prevent some weird bugs/slowdowns
-
-## Disclaimer
-
-Fred TV is an independent open-source project created to provide a fast and powerful IPTV experience. The name "Fred TV" is used solely to represent this specific software and its purpose as described in the project documentation. Any other software, applications, or products bearing the same or similar name are unrelated to this project. Any resemblance to other software or applications is purely coincidental and unintended. We do not intend to cause confusion or imply affiliation with any other products or organizations that may share a similar name.
+See [LICENSE](LICENSE) and [license and upstream attribution](legal/ATTRIBUTION.md).
+No TVCon store listing or published container image is claimed by this development checkout.

@@ -35,7 +35,7 @@ const MACOS_POTENTIAL_PATHS: [&str; 3] = [
     "/usr/local/bin",    // Homebrew on AMD64 Mac
 ];
 
-const DEFAULT_USER_AGENT: &str = "Fred TV";
+const DEFAULT_USER_AGENT: &str = "TVCon";
 
 static ILLEGAL_CHARS_REGEX: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r#"[<>:"/\\|?*\x00-\x1F]"#).unwrap());
@@ -353,7 +353,26 @@ pub fn get_user_agent_from_source(source: &Source) -> Result<String> {
 
 #[cfg(test)]
 mod test_utils {
-    use super::sanitize;
+    use super::{get_user_agent_from_source, sanitize};
+    use crate::{source_type, types::Source};
+
+    fn source(user_agent: Option<&str>) -> Source {
+        Source {
+            id: None,
+            name: "test".into(),
+            url: None,
+            url_origin: None,
+            username: None,
+            password: None,
+            source_type: source_type::M3U,
+            use_tvg_id: None,
+            enabled: true,
+            user_agent: user_agent.map(str::to_owned),
+            max_streams: None,
+            stream_user_agent: None,
+            last_updated: None,
+        }
+    }
 
     #[test]
     fn test_sanitize() {
@@ -361,5 +380,18 @@ mod test_utils {
             "SuperShow Who will win the million".to_string(),
             sanitize("SuperShow: Who will win the million?".to_string())
         );
+    }
+
+    #[test]
+    fn user_agent_override_is_preserved_and_empty_values_use_tvcon_default() {
+        assert_eq!(
+            get_user_agent_from_source(&source(Some("Provider Agent"))).unwrap(),
+            "Provider Agent"
+        );
+        assert_eq!(
+            get_user_agent_from_source(&source(Some("  "))).unwrap(),
+            "TVCon"
+        );
+        assert_eq!(get_user_agent_from_source(&source(None)).unwrap(), "TVCon");
     }
 }

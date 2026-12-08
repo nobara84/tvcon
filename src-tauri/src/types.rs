@@ -94,6 +94,7 @@ pub struct XtreamStatusUserInfo {
 pub struct Settings {
     pub recording_path: Option<String>,
     pub mpv_params: Option<String>,
+    pub mpv_debug_logging: Option<bool>,
     pub use_stream_caching: Option<bool>,
     pub default_view: Option<u8>,
     pub volume: Option<u8>,

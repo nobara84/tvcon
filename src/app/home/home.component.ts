@@ -45,6 +45,8 @@ import { CdkVirtualScrollViewport } from "@angular/cdk/scrolling";
 import { EPG } from "../models/epg";
 import { LibrarySection, sectionFilters, programmeSummary } from "./library-state";
 
+import { SeriesLibraryComponent } from "../series-library/series-library.component";
+
 import { NetworkStatusService } from "../network-status.service";
 
 import { BulkActionType } from '../models/bulkActionType';
@@ -85,6 +87,9 @@ import { BulkActionType } from '../models/bulkActionType';
 export class HomeComponent implements AfterViewInit, OnDestroy {
   channels: Channel[] = [];
   section: LibrarySection = "live";
+  favoriteSeries = false;
+  seriesFilters?: Filters;
+  @ViewChild(SeriesLibraryComponent) seriesLibrary?: SeriesLibraryComponent;
   categories: Channel[] = [];
   movieRows: Channel[][] = [];
   movieColumns = 6;
@@ -141,7 +146,9 @@ export class HomeComponent implements AfterViewInit, OnDestroy {
   async selectSection(section: LibrarySection) {
     if (!this.filters) return;
     this.section = section;
+    if (section !== "favorites") this.favoriteSeries = false;
     this.filters = sectionFilters(this.filters, section);
+    if (section === "favorites" && this.favoriteSeries) this.filters.media_types = [MediaType.serie];
     this.filters.source_ids = Array.from(this.memory.Sources.keys());
     this.chkLiveStream = this.filters.media_types.includes(MediaType.livestream);
     this.chkMovie = this.filters.media_types.includes(MediaType.movie);
@@ -153,6 +160,11 @@ export class HomeComponent implements AfterViewInit, OnDestroy {
     this.clearSearch();
     this.categoryQuery = "";
     await Promise.all([this.load(), this.loadCategories()]);
+  }
+
+  async showFavoriteSeries(show: boolean) {
+    this.favoriteSeries = show;
+    await this.selectSection('favorites');
   }
 
   async loadCategories(page = 1) {
@@ -417,6 +429,14 @@ export class HomeComponent implements AfterViewInit, OnDestroy {
 
   async load(more = false, page?: number) {
     if (!this.filters) return;
+    if (this.section === 'series' || (this.section === 'favorites' && this.favoriteSeries)) {
+      this.seriesLibrary?.invalidate();
+      this.libraryRequest++;
+      this.loading = false;
+      this.channels = [];
+      this.seriesFilters = { ...this.filters, source_ids:[...this.filters.source_ids] };
+      return;
+    }
     if (more && this.loading) return;
     const request = ++this.libraryRequest;
     if (!more) {
@@ -469,6 +489,7 @@ export class HomeComponent implements AfterViewInit, OnDestroy {
               this.channelsVisible = false;
             if (event.target.value !== this.prevSearchValue) {
               this.libraryRequest++;
+              this.seriesLibrary?.invalidate();
               this.loading = false;
               this.channels = []; this.buildMovieRows();
             }
@@ -646,6 +667,9 @@ export class HomeComponent implements AfterViewInit, OnDestroy {
       return;
     } else if (this.memory.currentContextMenu?.menuOpen) {
       this.closeContextMenu();
+    } else if (this.seriesLibrary?.selected) {
+      this.seriesLibrary.close();
+      this.seriesLibrary.focusFirst();
     } else if (this.searchFocused()) {
       this.selectFirstChannel();
     } else if (this.filters?.query) {
@@ -693,6 +717,10 @@ export class HomeComponent implements AfterViewInit, OnDestroy {
     if (this.searchFocused()) return;
     const columns = this.section === "movies" ? this.movieColumns : this.section === "live" ? 1 : (window.innerWidth < 600 ? 1 : window.innerWidth < 900 ? 2 : 3);
     if (this.memory.currentContextMenu?.menuOpen || this.memory.ModalRef) {
+      return;
+    }
+    if ((this.section === 'series' || (this.section === 'favorites' && this.favoriteSeries)) && this.seriesLibrary) {
+      await this.seriesLibrary.navigate(key);
       return;
     }
     let tmpFocus = 0;
@@ -790,6 +818,7 @@ export class HomeComponent implements AfterViewInit, OnDestroy {
   }
 
   selectFirstChannel() {
+    if (this.seriesLibrary) { this.seriesLibrary.focusFirst(); return; }
     this.focusArea = FocusArea.Tiles;
     this.focus = 0;
     (document.getElementById("first")?.firstChild as HTMLElement)?.focus();

@@ -70,6 +70,11 @@ fn get_and_create_sqlite_db_path() -> String {
 
 fn create_structure() -> Result<()> {
     let sql = get_conn()?;
+    create_structure_on(&sql)
+}
+
+#[cfg_attr(not(test), allow(dead_code))]
+fn create_structure_on(sql: &rusqlite::Connection) -> Result<()> {
     sql.execute_batch(
         r#"
 CREATE TABLE "sources" (
@@ -153,6 +158,10 @@ pub fn create_or_initialize_db() -> Result<()> {
 
 fn apply_migrations() -> Result<()> {
     let mut sql = get_conn()?;
+    migrate(&mut sql)
+}
+
+pub(crate) fn migrate(sql: &mut rusqlite::Connection) -> Result<()> {
     let migrations = Migrations::new(vec![
         M::up(
             r#"
@@ -259,8 +268,10 @@ fn apply_migrations() -> Result<()> {
             "#,
         ),
         M::up(crate::category_selection::SCHEMA),
+        M::up(crate::series_library::LEGACY_SCHEMA),
+        M::up_with_hook("", crate::series_library::upgrade_catalogue),
     ]);
-    migrations.to_latest(&mut sql)?;
+    migrations.to_latest(sql)?;
     Ok(())
 }
 
@@ -322,7 +333,12 @@ pub fn insert_season(tx: &Transaction, season: Season) -> Result<i64> {
 }
 
 pub fn insert_channel(tx: &Transaction, channel: Channel) -> Result<()> {
-    tx.execute(
+    insert_channel_with_id(tx, channel)?;
+    Ok(())
+}
+
+pub fn insert_channel_with_id(tx: &Transaction, channel: Channel) -> Result<i64> {
+    Ok(tx.prepare_cached(
         r#"
 INSERT INTO channels (name, group_id, image, url, source_id, media_type, series_id, favorite, stream_id, tv_archive, season_id, episode_num)
 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
@@ -334,8 +350,11 @@ DO UPDATE SET
     image = excluded.image,
     series_id = excluded.series_id,
     tv_archive = excluded.tv_archive,
-    season_id = excluded.season_id;
-"#,
+    season_id = excluded.season_id,
+    episode_num = excluded.episode_num,
+    group_id = excluded.group_id
+RETURNING id;
+"#)?.query_row(
         params![
             channel.name,
             channel.group_id,
@@ -350,8 +369,8 @@ DO UPDATE SET
             channel.season_id,
             channel.episode_num
         ],
-    )?;
-    Ok(())
+        |row| row.get(0),
+    )?)
 }
 
 pub fn insert_channel_headers(tx: &Transaction, headers: ChannelHttpHeaders) -> Result<()> {
@@ -387,8 +406,8 @@ fn get_or_insert_group(
     )?;
     if rows_changed == 0 {
         return Ok(tx.query_row(
-            "SELECT id FROM groups WHERE name = ? and source_id = ?",
-            params![group, source_id],
+            "SELECT id FROM groups WHERE name = ? and source_id = ? AND media_type = ?",
+            params![group, source_id, media_type],
             |row| row.get::<_, i64>("id"),
         )?);
     }
@@ -404,7 +423,12 @@ pub fn set_channel_group_id(
     if channel.group.is_none() {
         return Ok(());
     }
-    if !groups.contains_key(channel.group.as_ref().unwrap()) {
+    let key = format!(
+        "{}\0{}",
+        channel.media_type,
+        channel.group.as_ref().unwrap()
+    );
+    if !groups.contains_key(&key) {
         let id = get_or_insert_group(
             tx,
             channel.group.as_ref().unwrap(),
@@ -412,12 +436,10 @@ pub fn set_channel_group_id(
             source_id,
             channel.media_type,
         )?;
-        groups.insert(channel.group.clone().unwrap(), id);
+        groups.insert(key.clone(), id);
         channel.group_id = Some(id);
     } else {
-        channel.group_id = groups
-            .get(channel.group.as_ref().unwrap())
-            .map(|x| x.to_owned());
+        channel.group_id = groups.get(&key).map(|x| x.to_owned());
     }
     Ok(())
 }
@@ -492,7 +514,7 @@ pub fn search(filters: Filters) -> Result<Vec<Channel>> {
     let sql = get_conn()?;
     let offset = page_offset(filters.page);
     let media_types = match filters.series_id.is_some() {
-        true => vec![1],
+        true => vec![media_type::MOVIE, media_type::SERIE],
         false => filters.media_types.clone().unwrap(),
     };
     let query = filters.query.unwrap_or("".to_string());
@@ -728,7 +750,7 @@ fn apply_bulk_categories(
 fn apply_bulk_hidden(filters: &Filters, field: &str, value: u8, keywords: &[String]) -> Result<()> {
     let sql = get_conn()?;
     let media_types = match filters.series_id.is_some() {
-        true => vec![1],
+        true => vec![media_type::MOVIE, media_type::SERIE],
         false => filters
             .media_types
             .clone()
@@ -792,7 +814,7 @@ fn apply_bulk_channels(
 ) -> Result<()> {
     let sql = get_conn()?;
     let media_types = match filters.series_id.is_some() {
-        true => vec![1],
+        true => vec![media_type::MOVIE, media_type::SERIE],
         false => filters
             .media_types
             .clone()
@@ -855,7 +877,7 @@ fn search_hidden(filters: Filters) -> Result<Vec<Channel>> {
     let offset = page_offset(filters.page);
 
     let media_types = match filters.series_id.is_some() {
-        true => vec![1],
+        true => vec![media_type::MOVIE, media_type::SERIE],
         false => filters.media_types.clone().unwrap(),
     };
 
@@ -1036,7 +1058,7 @@ fn row_to_group(row: &Row) -> std::result::Result<Channel, rusqlite::Error> {
     Ok(channel)
 }
 
-fn row_to_channel(row: &Row) -> std::result::Result<Channel, rusqlite::Error> {
+pub(crate) fn row_to_channel(row: &Row) -> std::result::Result<Channel, rusqlite::Error> {
     let channel = Channel {
         id: row.get("id")?,
         name: row.get("name")?,
@@ -1047,7 +1069,7 @@ fn row_to_channel(row: &Row) -> std::result::Result<Channel, rusqlite::Error> {
         url: row.get("url")?,
         favorite: row.get("favorite")?,
         episode_num: row.get("episode_num")?,
-        series_id: None,
+        series_id: row.get("series_id")?,
         group: None,
         stream_id: row.get("stream_id")?,
         tv_archive: row.get("tv_archive")?,
@@ -1092,6 +1114,7 @@ pub fn delete_groups_by_source(tx: &Transaction, source_id: i64) -> Result<()> {
 
 pub fn delete_source(id: i64) -> Result<()> {
     let sql = get_conn()?;
+    sql.execute("DELETE FROM m3u_series WHERE source_id = ?", [id])?;
     sql.execute(
         "DELETE FROM source_category_selections WHERE source_id = ?",
         [id],
@@ -1239,7 +1262,7 @@ pub fn get_enabled_sources() -> Result<Vec<Source>> {
     Ok(sources)
 }
 
-fn row_to_source(row: &Row) -> std::result::Result<Source, rusqlite::Error> {
+pub(crate) fn row_to_source(row: &Row) -> std::result::Result<Source, rusqlite::Error> {
     Ok(Source {
         id: row.get("id")?,
         name: row.get("name")?,
@@ -1878,4 +1901,66 @@ pub fn update_source_last_updated(source_id: i64) -> Result<()> {
         params![chrono::Utc::now().timestamp(), source_id],
     )?;
     Ok(())
+}
+
+#[cfg(test)]
+mod series_upgrade_tests {
+    use super::*;
+    #[test]
+    fn fresh_and_both_version_ten_shapes_upgrade_once() {
+        for legacy in [false, true] {
+            let mut conn = rusqlite::Connection::open_in_memory().unwrap();
+            create_structure_on(&conn).unwrap();
+            migrate(&mut conn).unwrap();
+            conn.execute_batch("PRAGMA foreign_keys=ON; INSERT INTO sources(id,name,source_type) VALUES(1,'Test',1); INSERT INTO source_category_selections VALUES(1,1,'Same',NULL),(1,2,'Same',NULL);").unwrap();
+            if legacy {
+                conn.execute_batch("DROP TABLE m3u_series; CREATE TABLE m3u_series(id INTEGER PRIMARY KEY,source_id INTEGER NOT NULL REFERENCES sources(id),name TEXT NOT NULL,image TEXT,UNIQUE(source_id,name)); INSERT INTO m3u_series VALUES(7,1,'Existing',NULL);").unwrap();
+            } else {
+                conn.execute_batch("INSERT INTO m3u_series(id,source_id,name,group_key,favorite) VALUES(7,1,'Existing','',1);").unwrap();
+            }
+            conn.execute_batch("PRAGMA user_version=10;").unwrap();
+            migrate(&mut conn).unwrap();
+            migrate(&mut conn).unwrap();
+            assert_eq!(
+                conn.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))
+                    .unwrap(),
+                11
+            );
+            assert_eq!(
+                conn.query_row("SELECT id FROM m3u_series", [], |r| r.get::<_, i64>(0))
+                    .unwrap(),
+                7
+            );
+            assert_eq!(
+                conn.query_row("SELECT favorite FROM m3u_series", [], |r| r
+                    .get::<_, i64>(0))
+                    .unwrap(),
+                if legacy { 0 } else { 1 }
+            );
+            assert_eq!(crate::category_selection::get(&conn, 1).unwrap().len(), 2);
+            assert_eq!(
+                conn.query_row("SELECT COUNT(*) FROM pragma_foreign_key_check", [], |r| r
+                    .get::<_, i64>(
+                    0
+                ))
+                .unwrap(),
+                0
+            );
+        }
+    }
+    #[test]
+    fn failed_upgrade_rolls_back_schema_version_and_selections() {
+        let mut conn = rusqlite::Connection::open_in_memory().unwrap();
+        create_structure_on(&conn).unwrap();
+        migrate(&mut conn).unwrap();
+        conn.execute_batch("INSERT INTO sources(id,name,source_type) VALUES(1,'Test',1); INSERT INTO source_category_selections VALUES(1,1,'Keep',NULL); DROP INDEX index_group_unique; CREATE UNIQUE INDEX index_group_unique ON groups(name,source_id,media_type); INSERT INTO groups(name,source_id,media_type) VALUES('Duplicate',1,NULL),('Duplicate',1,NULL); DROP TABLE m3u_series; CREATE TABLE m3u_series(id INTEGER PRIMARY KEY,source_id INTEGER,name TEXT,image TEXT,UNIQUE(source_id,name)); PRAGMA user_version=10;").unwrap();
+        assert!(migrate(&mut conn).is_err());
+        assert_eq!(
+            conn.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))
+                .unwrap(),
+            10
+        );
+        assert!(conn.prepare("SELECT group_key FROM m3u_series").is_err());
+        assert_eq!(crate::category_selection::get(&conn, 1).unwrap().len(), 1);
+    }
 }
