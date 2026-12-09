@@ -5311,7 +5311,7 @@ dependencies = [
 
 [[package]]
 name = "tvcon"
-version = "1.9.1"
+version = "1.10.0"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -6432,8 +6432,6 @@ checksum = "f17a85883d4e6d00e8a97c586de764dabcc06133f7f1d55dce5cdc070ad7fe59"
 [[package]]
 name = "wl-clipboard-rs"
 version = "0.8.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "12b41773911497b18ca8553c3daaf8ec9fe9819caf93d451d3055f69de028adb"
 dependencies = [
  "derive-new",
  "libc",

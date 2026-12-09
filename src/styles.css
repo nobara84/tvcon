@@ -120,3 +120,99 @@ app-home .category-views {
   display: flex;
   flex-wrap: wrap;
 }
+
+app-home .category-dialog-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 1000;
+  display: grid;
+  place-items: center;
+  padding: 16px;
+  background: #000b;
+}
+app-home .category-dialog {
+  display: flex;
+  flex-direction: column;
+  width: min(1080px, 100%);
+  height: min(850px, 100%);
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  border: 1px solid #53606d;
+  border-radius: 10px;
+  background: #18232e;
+  box-shadow: 0 16px 48px #000b;
+}
+app-home .category-dialog-header,
+app-home .category-dialog-footer {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 12px 20px;
+  background: #202e3a;
+}
+app-home .category-dialog-header { border-bottom: 1px solid #405363; }
+app-home .category-dialog-footer { border-top: 1px solid #405363; justify-content: flex-end; }
+app-home .category-dialog-header h2 { flex: 1; min-width: 0; }
+app-home .category-dialog-header label { display: grid; gap: 3px; width: min(280px, 35%); min-width: 0; font-size: 12px; }
+app-home .category-dialog-header select { width: 100%; min-width: 0; box-sizing: border-box; }
+app-home .category-dialog-body { flex: 1; min-height: 0; min-width: 0; overflow: auto; display: flex; flex-direction: column; gap: 16px; padding: 16px 20px; }
+app-home .category-panel { min-width: 0; padding: 14px; border: 1px solid #425361; border-radius: 7px; background: #17212b; }
+app-home .category-panel h3 { margin: 0 0 12px; }
+app-home .prefix-fields { display: flex; flex-wrap: wrap; align-items: end; gap: 12px; }
+app-home .prefix-fields label { display: grid; gap: 4px; min-width: 0; }
+app-home .prefix-fields input:not([type="checkbox"]) { box-sizing: border-box; width: min(220px, 100%); }
+app-home .prefix-fields .prefix-checkbox { display: flex; align-items: center; }
+app-home .prefix-counts { display: flex; flex-wrap: wrap; gap: 8px; margin: 12px 0 0; }
+app-home .prefix-counts div { min-width: 115px; padding: 8px; border: 1px solid #405363; border-radius: 5px; }
+app-home .prefix-counts dt { font-size: 12px; color: #b7c6d3; }
+app-home .prefix-counts dd { margin: 4px 0 0; font-size: 18px; font-weight: 700; }
+app-home .category-individual { display: flex; flex-direction: column; flex: 1; min-height: 265px; }
+app-home .category-individual form { display: flex; gap: 8px; margin: 0 0 8px; }
+app-home .category-individual form input { flex: 1; min-width: 0; }
+app-home .managed-category-list { flex: 1; min-height: 145px; overflow-x: hidden; }
+app-home .managed-category-list .cdk-virtual-scroll-content-wrapper { width: 100%; min-width: 0; }
+app-home .managed-category-row { display: flex; align-items: center; gap: 10px; height: 44px; min-width: 0; overflow: hidden; border-bottom: 1px solid #2e3b46; }
+app-home .managed-category-row .category-name { flex: 1; width: auto; padding: 0; }
+app-home .category-status { flex: none; width: 105px; font-size: 12px; color: #b7c6d3; }
+app-home .managed-category-row .category-visibility { position: static; flex: none; width: 100px; height: 34px; padding: 4px 8px; font-size: 12px; }
+app-home .category-dialog button,
+app-home .prefix-confirm button { border: 1px solid #536a78; border-radius: 5px; color: #edf2f6; background: #293d4b; cursor: pointer; }
+app-home .category-dialog button:disabled,
+app-home .prefix-confirm button:disabled { opacity: .45; cursor: default; }
+app-home .category-dialog-footer button:last-child,
+app-home .prefix-confirm button:last-child { background: #21606a; border-color: #3a8990; }
+@media (max-width: 600px) {
+  app-home .category-dialog-backdrop { padding: 8px; }
+  app-home .category-dialog-header { flex-wrap: wrap; padding: 8px; }
+  app-home .category-dialog-header h2 { flex-basis: 100%; }
+  app-home .category-dialog-header label { width: min(100%, 220px); flex: 1; }
+  app-home .category-dialog-body { padding: 8px; }
+  app-home .category-panel { padding: 8px; }
+  app-home .prefix-fields { display: grid; grid-template-columns: minmax(0, 1fr); }
+  app-home .prefix-fields input:not([type="checkbox"]) { width: 100%; }
+  app-home .category-status { width: 84px; font-size: 11px; }
+  app-home .managed-category-row { gap: 4px; }
+  app-home .managed-category-row .category-visibility { width: 90px; }
+  app-home .category-dialog-footer { padding: 8px; }
+}
+app-home .prefix-confirm-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 1100;
+  display: grid;
+  place-items: center;
+  padding: 16px;
+  background: #000a;
+}
+app-home .prefix-confirm {
+  width: min(440px, 100%);
+  max-height: 90vh;
+  overflow: auto;
+  padding: 20px;
+  border-radius: 8px;
+  background: #202a35;
+  box-shadow: 0 10px 35px #0008;
+  overflow-wrap: anywhere;
+}

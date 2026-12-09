@@ -1,6 +1,6 @@
 [package]
 name = "tvcon"
-version = "1.9.1"
+version = "1.10.0"
 description = "TVCon IPTV desktop application"
 authors = ["TVCon contributors"]
 # Original authorship and GPL provenance are preserved in ../legal/ATTRIBUTION.md.
@@ -8,6 +8,10 @@ license = "GPL-2.0-only"
 repository = ""
 edition = "2024"
 rust-version = "1.91.1"
+
+# wl-clipboard-rs 0.8.1 needs an explicit collect type with Rust 1.100.
+[patch.crates-io]
+wl-clipboard-rs = { path = "vendor/wl-clipboard-rs" }
 
 # See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
 

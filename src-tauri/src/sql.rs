@@ -16,8 +16,9 @@ use anyhow::{Context, Result, anyhow};
 use directories::ProjectDirs;
 use r2d2::{Pool, PooledConnection};
 use r2d2_sqlite::SqliteConnectionManager;
-use rusqlite::{OptionalExtension, Row, Transaction, params, params_from_iter};
+use rusqlite::{Connection, OptionalExtension, Row, Transaction, params, params_from_iter};
 use rusqlite_migration::{M, Migrations};
+use serde::{Deserialize, Serialize};
 
 const PAGE_SIZE: u8 = 36;
 
@@ -532,7 +533,10 @@ pub fn search(filters: Filters) -> Result<Vec<Channel>> {
         AND media_type IN ({})
         AND source_id IN ({})
         AND url IS NOT NULL
-        AND hidden = 0"#,
+        AND hidden = 0
+        AND (group_id IS NULL OR NOT EXISTS (
+            SELECT 1 FROM groups g WHERE g.id = channels.group_id AND g.hidden = 1
+        ))"#,
         get_keywords_sql(keywords.len()),
         generate_placeholders(media_types.len()),
         generate_placeholders(filters.source_ids.len()),
@@ -1297,6 +1301,259 @@ pub fn hide_group(group_id: i64, hidden: bool) -> Result<()> {
         params![hidden, group_id],
     )?;
     Ok(())
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PrefixVisibilityPreview {
+    pub total: usize,
+    pub matching: usize,
+    pub to_hide: usize,
+    pub to_show: usize,
+    pub unchanged: usize,
+}
+
+fn prefix_visibility_plan(
+    conn: &Connection,
+    source_id: i64,
+    prefix: &str,
+    restore_matching: bool,
+) -> Result<(PrefixVisibilityPreview, Vec<(i64, bool)>)> {
+    if prefix.trim().is_empty() {
+        return Err(anyhow!("Prefix must not be empty"));
+    }
+    let source_type: u8 = conn.query_row(
+        "SELECT source_type FROM sources WHERE id = ?",
+        [source_id],
+        |row| row.get(0),
+    )?;
+    if source_type != source_type::XTREAM {
+        return Err(anyhow!("Select an Xtream source"));
+    }
+    let mut statement = conn.prepare(
+        "SELECT id, name, COALESCE(hidden, 0) FROM groups WHERE source_id = ? AND media_type = ?",
+    )?;
+    let rows = statement.query_map(params![source_id, media_type::LIVESTREAM], |row| {
+        Ok((
+            row.get::<_, i64>(0)?,
+            row.get::<_, String>(1)?,
+            row.get::<_, bool>(2)?,
+        ))
+    })?;
+    let mut preview = PrefixVisibilityPreview {
+        total: 0,
+        matching: 0,
+        to_hide: 0,
+        to_show: 0,
+        unchanged: 0,
+    };
+    let mut changes = Vec::new();
+    for row in rows {
+        let (id, name, hidden) = row?;
+        let matching = name.starts_with(prefix);
+        preview.total += 1;
+        if matching {
+            preview.matching += 1;
+        }
+        let target_hidden = if matching {
+            if restore_matching { false } else { hidden }
+        } else {
+            true
+        };
+        if target_hidden == hidden {
+            preview.unchanged += 1;
+        } else {
+            if target_hidden {
+                preview.to_hide += 1;
+            } else {
+                preview.to_show += 1;
+            }
+            changes.push((id, target_hidden));
+        }
+    }
+    Ok((preview, changes))
+}
+
+pub fn preview_prefix_visibility(
+    source_id: i64,
+    prefix: &str,
+    restore_matching: bool,
+) -> Result<PrefixVisibilityPreview> {
+    let conn = get_conn()?;
+    Ok(prefix_visibility_plan(&conn, source_id, prefix, restore_matching)?.0)
+}
+
+pub fn apply_prefix_visibility(
+    source_id: i64,
+    prefix: &str,
+    restore_matching: bool,
+    expected: PrefixVisibilityPreview,
+) -> Result<PrefixVisibilityPreview> {
+    do_tx(|tx| apply_prefix_visibility_on(tx, source_id, prefix, restore_matching, expected))
+}
+
+fn apply_prefix_visibility_on(
+    tx: &Transaction,
+    source_id: i64,
+    prefix: &str,
+    restore_matching: bool,
+    expected: PrefixVisibilityPreview,
+) -> Result<PrefixVisibilityPreview> {
+    let (preview, changes) = prefix_visibility_plan(tx, source_id, prefix, restore_matching)?;
+    if preview != expected {
+        return Err(anyhow!("Category counts changed; calculate a new preview"));
+    }
+    for (id, hidden) in changes {
+        tx.execute(
+            "UPDATE groups SET hidden = ? WHERE id = ? AND source_id = ? AND media_type = ?",
+            params![hidden, id, source_id, media_type::LIVESTREAM],
+        )?;
+    }
+    Ok(preview)
+}
+
+#[cfg(test)]
+mod prefix_visibility_tests {
+    use super::*;
+
+    fn fixture() -> Connection {
+        let db = Connection::open_in_memory().unwrap();
+        db.execute_batch(
+            "CREATE TABLE sources (id INTEGER PRIMARY KEY, source_type INTEGER);
+             CREATE TABLE groups (id INTEGER PRIMARY KEY, name TEXT, image TEXT, source_id INTEGER, media_type INTEGER, hidden INTEGER DEFAULT 0,
+                 UNIQUE(name, source_id, media_type));
+             CREATE TABLE channels (id INTEGER PRIMARY KEY, group_id INTEGER, hidden INTEGER);
+             INSERT INTO sources VALUES (1, 2), (2, 2), (3, 0);
+             INSERT INTO groups (id,name,source_id,media_type,hidden) VALUES
+               (1,'|DE SPORT',1,0,1),(2,'|DE MOVIES',1,0,0),
+               (3,'[DE] SPORT',1,0,0),(4,'SPORT |DE',1,0,0),
+               (5,'|de lower',1,0,0),(6,'[UK] NEWS',1,0,1),
+               (7,'[UK] OTHER',2,0,0),(8,'MOVIE',1,1,0),(9,'SERIES',1,2,0);
+             INSERT INTO channels VALUES (1,1,1),(2,3,0);",
+        ).unwrap();
+        db
+    }
+
+    #[test]
+    fn preview_is_exact_scoped_and_read_only() {
+        let db = fixture();
+        assert!(prefix_visibility_plan(&db, 1, "", true).is_err());
+        assert!(prefix_visibility_plan(&db, 1, "   ", true).is_err());
+        assert!(prefix_visibility_plan(&db, 3, "|DE", true).is_err());
+        let (p, changes) = prefix_visibility_plan(&db, 1, "|DE", true).unwrap();
+        assert_eq!(
+            (p.total, p.matching, p.to_hide, p.to_show, p.unchanged),
+            (6, 2, 3, 1, 2)
+        );
+        assert_eq!(changes.len(), 4);
+        assert_eq!(
+            db.query_row("SELECT hidden FROM groups WHERE id=1", [], |r| r
+                .get::<_, i64>(0))
+                .unwrap(),
+            1
+        );
+        let (p, _) = prefix_visibility_plan(&db, 1, "|DE", false).unwrap();
+        assert_eq!((p.to_hide, p.to_show, p.unchanged), (3, 0, 3));
+        let (p, _) = prefix_visibility_plan(&db, 1, "NONE", true).unwrap();
+        assert_eq!((p.matching, p.to_hide, p.to_show), (0, 4, 0));
+    }
+
+    #[test]
+    fn applies_every_page_and_preserves_other_sources_media_and_channels() {
+        let mut db = fixture();
+        for id in 10..=90 {
+            db.execute(
+                "INSERT INTO groups (id,name,source_id,media_type,hidden) VALUES (?, ?, 1, 0, 0)",
+                params![id, format!("OTHER {id}")],
+            )
+            .unwrap();
+        }
+        let expected = prefix_visibility_plan(&db, 1, "|DE", true).unwrap().0;
+        assert_eq!(expected.total, 87);
+        let tx = db.transaction().unwrap();
+        assert_eq!(
+            apply_prefix_visibility_on(&tx, 1, "|DE", true, expected.clone()).unwrap(),
+            expected
+        );
+        tx.commit().unwrap();
+        assert_eq!(
+            db.query_row(
+                "SELECT COUNT(*) FROM groups WHERE source_id=1 AND media_type=0 AND hidden=1",
+                [],
+                |r| r.get::<_, i64>(0)
+            )
+            .unwrap(),
+            85
+        );
+        for id in [7, 8, 9] {
+            assert_eq!(
+                db.query_row("SELECT hidden FROM groups WHERE id=?", [id], |r| r
+                    .get::<_, i64>(0))
+                    .unwrap(),
+                0
+            );
+        }
+        assert_eq!(
+            db.query_row("SELECT hidden FROM channels WHERE id=1", [], |r| r
+                .get::<_, i64>(0))
+                .unwrap(),
+            1
+        );
+        assert_eq!(
+            db.query_row(
+                "SELECT COUNT(*) FROM channels WHERE hidden=0 AND (group_id IS NULL OR NOT EXISTS (SELECT 1 FROM groups g WHERE g.id=channels.group_id AND g.hidden=1))",
+                [],
+                |r| r.get::<_, i64>(0)
+            ).unwrap(),
+            0
+        );
+        let tx = db.transaction().unwrap();
+        let group =
+            get_or_insert_group(&tx, "|DE SPORT", &None, &1, media_type::LIVESTREAM).unwrap();
+        let hidden_group =
+            get_or_insert_group(&tx, "[DE] SPORT", &None, &1, media_type::LIVESTREAM).unwrap();
+        tx.commit().unwrap();
+        assert_eq!(group, 1);
+        assert_eq!(hidden_group, 3);
+        assert_eq!(
+            db.query_row("SELECT hidden FROM groups WHERE id=1", [], |r| r
+                .get::<_, i64>(0))
+                .unwrap(),
+            0
+        );
+        assert_eq!(
+            db.query_row("SELECT hidden FROM groups WHERE id=3", [], |r| r
+                .get::<_, i64>(0))
+                .unwrap(),
+            1
+        );
+    }
+
+    #[test]
+    fn stale_preview_and_update_failure_roll_back_every_change() {
+        let mut db = fixture();
+        let mut expected = prefix_visibility_plan(&db, 1, "|DE", true).unwrap().0;
+        expected.total += 1;
+        let tx = db.transaction().unwrap();
+        assert!(apply_prefix_visibility_on(&tx, 1, "|DE", true, expected).is_err());
+        tx.rollback().unwrap();
+        db.execute_batch("CREATE TRIGGER stop_prefix_update BEFORE UPDATE OF hidden ON groups WHEN OLD.id=3 BEGIN SELECT RAISE(FAIL, 'test failure'); END;").unwrap();
+        let expected = prefix_visibility_plan(&db, 1, "|DE", true).unwrap().0;
+        let tx = db.transaction().unwrap();
+        assert!(apply_prefix_visibility_on(&tx, 1, "|DE", true, expected).is_err());
+        tx.rollback().unwrap();
+        assert_eq!(
+            db.query_row("SELECT hidden FROM groups WHERE id=1", [], |r| r
+                .get::<_, i64>(0))
+                .unwrap(),
+            1
+        );
+        assert_eq!(
+            db.query_row("SELECT hidden FROM groups WHERE id=3", [], |r| r
+                .get::<_, i64>(0))
+                .unwrap(),
+            0
+        );
+    }
 }
 
 pub fn remove_last_watched(channel_id: i64) -> Result<()> {

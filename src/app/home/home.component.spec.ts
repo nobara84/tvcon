@@ -4,6 +4,7 @@ import { Filters } from '../models/filters';
 import { MediaType } from '../models/mediaType';
 import { ViewMode } from '../models/viewMode';
 import { Stack } from '../models/stack';
+import { SourceType } from '../models/sourceType';
 
 describe('TVCon home view state', () => {
   let home: HomeComponent;
@@ -14,6 +15,9 @@ describe('TVCon home view state', () => {
       view_type: ViewMode.All, page: 1, use_keywords: false } as Filters,
       memory: { Sources: new Map([[1, {}]]), XtreamSourceIds: new Set() }, nodeStack: new Stack(),
       channels: [], categories: [], categoryLoading:false, categoryEnd:false, movieColumns: 6, section: "live", categoryPage: 1, libraryRequest: 0, categoryRequest: 0, epgRequest: 0, PAGE_SIZE: 36,
+      prefixRequest: 0, prefixBusy: false, prefixConfirmOpen: false, prefixResult: '', prefixError: '', restoreMatchingCategories: true,
+      managedCategories: [], managedCategoryQuery: '', managedCategoryPage: 1, managedCategoryEnd: false,
+      managedCategoryLoading: false, managedCategoryRequest: 0,
       error: { handleError: jasmine.createSpy('handleError') } });
   });
 
@@ -98,17 +102,56 @@ describe('TVCon home view state', () => {
 
   it('switches between visible and hidden category pages without changing the library view', async () => {
     const firstPage = Array.from({ length: 36 }, (_, id) => ({ id: id + 1, hidden: true }));
-    const query = spyOn(home, 'queryChannels').and.resolveTo(firstPage);
+    const query = spyOn(home, 'queryChannels').and.callFake(async filters => filters.page === 2 ? [] : firstPage);
     await home.toggleCategoryManagement();
     await home.showHiddenCategories(true);
     expect(query.calls.mostRecent().args[0].view_type).toBe(ViewMode.Categories);
     expect(query.calls.mostRecent().args[0].hidden_categories).toBeTrue();
-    expect(home.categories[0].hidden).toBeTrue();
-    await home.loadCategories(2);
+    expect(home.managedCategories[0].hidden).toBeTrue();
+    await home.loadManagedCategories(2);
     expect(query.calls.mostRecent().args[0].page).toBe(2);
     await home.toggleCategoryManagement();
+    expect(home.managingCategories).toBeFalse();
+    await home.loadCategories();
     expect(query.calls.mostRecent().args[0].hidden_categories).toBeFalse();
     expect(home.filters?.view_type).toBe(ViewMode.All);
+  });
+
+  it('closes the management dialog with Escape and keeps the navigation separate', async () => {
+    spyOn(home, 'queryChannels').and.resolveTo([]);
+    await home.toggleCategoryManagement();
+    expect(home.managingCategories).toBeTrue();
+    home.prefixPreview = {total: 1, matching: 1, to_hide: 0, to_show: 0, unchanged: 1};
+    const event = new KeyboardEvent('keydown', {key: 'Escape', cancelable: true});
+    home.onKeyDown(event);
+    expect(home.managingCategories).toBeFalse();
+    expect(home.prefixPreview).toBeUndefined();
+    expect(event.defaultPrevented).toBeTrue();
+  });
+
+  it('uses Escape to cancel confirmation before closing the management dialog', async () => {
+    spyOn(home, 'queryChannels').and.resolveTo([]);
+    await home.toggleCategoryManagement();
+    home.prefixPreview = {total: 1, matching: 1, to_hide: 0, to_show: 0, unchanged: 1};
+    home.openPrefixConfirmation();
+    expect(home.prefixConfirmOpen).toBeTrue();
+    home.onKeyDown(new KeyboardEvent('keydown', {key: 'Escape', cancelable: true}));
+    expect(home.prefixConfirmOpen).toBeFalse();
+    expect(home.managingCategories).toBeTrue();
+    expect(home.prefixPreview).toBeDefined();
+  });
+
+  it('invalidates a pending bulk preview after editing inputs', async () => {
+    home.memory.Sources = new Map([[1, { id: 1, name: 'A', source_type: SourceType.Xtream }]]);
+    home.categoryPrefix = '|DE';
+    let finish!: (value: {total: number; matching: number; to_hide: number; to_show: number; unchanged: number}) => void;
+    spyOn(home, 'previewPrefixVisibility').and.returnValue(new Promise(resolve => finish = resolve));
+    const request = home.calculatePrefixPreview();
+    home.categoryPrefix = '|UK';
+    home.resetPrefixPreview();
+    finish({total: 2, matching: 1, to_hide: 1, to_show: 0, unchanged: 1});
+    await request;
+    expect(home.prefixPreview).toBeUndefined();
   });
 
   it('hides and restores a category, then refreshes the current lists', async () => {
@@ -122,6 +165,41 @@ describe('TVCon home view state', () => {
     expect(hide.calls.allArgs()).toEqual([[7, true], [7, false]]);
     expect(load).toHaveBeenCalledTimes(2);
     expect(categories).toHaveBeenCalledTimes(2);
+  });
+
+  it('requires an explicit Xtream source when several are available and previews without applying', async () => {
+    home.memory.Sources = new Map([[1, { id: 1, name: 'A', source_type: SourceType.Xtream }],
+      [2, { id: 2, name: 'B', source_type: SourceType.Xtream }]]);
+    home.categoryPrefix = '|DE';
+    const preview = spyOn(home, 'previewPrefixVisibility').and.resolveTo({total: 90, matching: 10,
+      to_hide: 70, to_show: 5, unchanged: 15});
+    const apply = spyOn(home, 'applyPrefixVisibilityCommand');
+    await home.calculatePrefixPreview();
+    expect(preview).not.toHaveBeenCalled();
+    home.prefixSourceId = 2;
+    await home.calculatePrefixPreview();
+    expect(preview).toHaveBeenCalledOnceWith(2, '|DE', true);
+    expect(home.prefixPreview?.total).toBe(90);
+    expect(apply).not.toHaveBeenCalled();
+  });
+
+  it('cancels without changes and applies a confirmed preview before refreshing', async () => {
+    home.memory.Sources = new Map([[1, { id: 1, name: 'A', source_type: SourceType.Xtream }]]);
+    home.categoryPrefix = '|DE';
+    const counts = {total: 5, matching: 2, to_hide: 2, to_show: 1, unchanged: 2};
+    home.prefixPreview = counts;
+    const apply = spyOn(home, 'applyPrefixVisibilityCommand').and.resolveTo(counts);
+    const categories = spyOn(home, 'loadCategories').and.resolveTo();
+    const channels = spyOn(home, 'load').and.resolveTo();
+    home.prefixConfirmOpen = false;
+    await home.applyPrefixVisibility();
+    expect(apply).not.toHaveBeenCalled();
+    home.prefixConfirmOpen = true;
+    await home.applyPrefixVisibility();
+    expect(apply).toHaveBeenCalledOnceWith(1, '|DE', true, counts);
+    expect(categories).toHaveBeenCalledTimes(1);
+    expect(channels).toHaveBeenCalledTimes(1);
+    expect(home.prefixResult).toContain('2 Kategorien ausgeblendet');
   });
 
   it('clears stale content if a query for the new view fails', async () => {

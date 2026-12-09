@@ -51,6 +51,14 @@ import { NetworkStatusService } from "../network-status.service";
 
 import { BulkActionType } from '../models/bulkActionType';
 
+interface PrefixVisibilityPreview {
+  total: number;
+  matching: number;
+  to_hide: number;
+  to_show: number;
+  unchanged: number;
+}
+
 @Component({
   selector: "app-home",
   templateUrl: "./home.component.html",
@@ -126,6 +134,11 @@ export class HomeComponent implements AfterViewInit, OnDestroy {
     if (index + Math.ceil((this.categoryViewport?.getViewportSize() || 700) / 44) + 8 >= this.categories.length)
       void this.loadCategories(this.categoryPage + 1);
   }
+  managedCategoryScrolled(index: number) {
+    if (!this.managingCategories || this.destroyed) return;
+    if (index + Math.ceil((this.managedCategoryViewport?.getViewportSize() || 500) / 44) + 8 >= this.managedCategories.length)
+      void this.loadManagedCategories(this.managedCategoryPage + 1);
+  }
   categoryQuery = "";
   categoryPage = 1;
   categoryEnd = false;
@@ -133,6 +146,83 @@ export class HomeComponent implements AfterViewInit, OnDestroy {
   managingCategories = false;
   showingHiddenCategories = false;
   categoryUpdating = false;
+  managedCategories: Channel[] = [];
+  managedCategoryQuery = "";
+  managedCategoryPage = 1;
+  managedCategoryEnd = false;
+  managedCategoryLoading = false;
+  private managedCategoryRequest = 0;
+  private previousCategoryFocus?: HTMLElement;
+  @ViewChild("managedCategoryViewport") managedCategoryViewport?: CdkVirtualScrollViewport;
+  @ViewChild("manageDialog") manageDialog?: ElementRef<HTMLElement>;
+  @ViewChild("manageClose") manageClose?: ElementRef<HTMLButtonElement>;
+  @ViewChild("manageApply") manageApply?: ElementRef<HTMLButtonElement>;
+  @ViewChild("prefixConfirm") prefixConfirm?: ElementRef<HTMLElement>;
+  categoryPrefix = "|DE";
+  restoreMatchingCategories = true;
+  prefixSourceId?: number;
+  prefixPreview?: PrefixVisibilityPreview;
+  prefixBusy = false;
+  prefixConfirmOpen = false;
+  prefixResult = "";
+  prefixError = "";
+  private prefixRequest = 0;
+  get xtreamSources(): Source[] {
+    return [...this.memory.Sources.values()].filter(source => source.source_type === SourceType.Xtream);
+  }
+  get activePrefixSourceId(): number | undefined {
+    return this.prefixSourceId ?? (this.xtreamSources.length === 1 ? this.xtreamSources[0].id : undefined);
+  }
+  get activePrefixSourceName(): string {
+    return this.xtreamSources.find(source => source.id === this.activePrefixSourceId)?.name ?? "";
+  }
+  resetPrefixPreview() {
+    this.prefixRequest++;
+    this.prefixPreview = undefined;
+    this.prefixConfirmOpen = false;
+    this.prefixResult = "";
+    this.prefixError = "";
+  }
+  async calculatePrefixPreview() {
+    const sourceId = this.activePrefixSourceId;
+    if (this.prefixBusy || sourceId === undefined || !this.categoryPrefix.trim()) return;
+    this.prefixBusy = true;
+    this.resetPrefixPreview();
+    const request = this.prefixRequest;
+    try {
+      const preview = await this.previewPrefixVisibility(sourceId, this.categoryPrefix, this.restoreMatchingCategories);
+      if (request === this.prefixRequest) this.prefixPreview = preview;
+    } catch (error) {
+      if (request === this.prefixRequest) this.prefixError = `Vorschau fehlgeschlagen: ${error}`;
+    } finally {
+      this.prefixBusy = false;
+    }
+  }
+  async applyPrefixVisibility() {
+    const sourceId = this.activePrefixSourceId;
+    if (!this.prefixConfirmOpen || !this.prefixPreview || sourceId === undefined || this.prefixBusy) return;
+    this.prefixConfirmOpen = false;
+    this.prefixBusy = true;
+    try {
+      const applied = await this.applyPrefixVisibilityCommand(sourceId, this.categoryPrefix,
+        this.restoreMatchingCategories, this.prefixPreview);
+      this.prefixResult = `${applied.to_hide} Kategorien ausgeblendet, ${applied.to_show} eingeblendet.`;
+      this.prefixPreview = undefined;
+      await Promise.all([this.loadCategories(), this.loadManagedCategories(), this.load()]);
+    } catch (error) {
+      this.prefixPreview = undefined;
+      this.prefixError = `Änderung fehlgeschlagen: ${error}. Bitte die Vorschau erneut berechnen.`;
+    } finally {
+      this.prefixBusy = false;
+    }
+  }
+  previewPrefixVisibility(sourceId: number, prefix: string, restoreMatching: boolean): Promise<PrefixVisibilityPreview> {
+    return invoke<PrefixVisibilityPreview>("preview_prefix_visibility", { sourceId, prefix, restoreMatching });
+  }
+  applyPrefixVisibilityCommand(sourceId: number, prefix: string, restoreMatching: boolean,
+    expected: PrefixVisibilityPreview): Promise<PrefixVisibilityPreview> {
+    return invoke<PrefixVisibilityPreview>("apply_prefix_visibility", { sourceId, prefix, restoreMatching, expected });
+  }
   selectedCategory?: Channel;
   selectedChannel?: Channel;
   selectedArtwork = true;
@@ -177,7 +267,7 @@ export class HomeComponent implements AfterViewInit, OnDestroy {
     if (page === 1) { this.categories = []; this.categoryEnd = false; this.categoryPage = 1; }
     this.categoryLoading = true;
     const filters: Filters = { ...this.filters, source_ids: Array.from(this.memory.Sources.keys()),
-      view_type: ViewMode.Categories, hidden_categories: this.managingCategories && this.showingHiddenCategories,
+      view_type: ViewMode.Categories, hidden_categories: false,
       page, query: this.categoryQuery,
       group_id: undefined, series_id: undefined, season: undefined, use_keywords: false };
     try {
@@ -202,14 +292,90 @@ export class HomeComponent implements AfterViewInit, OnDestroy {
   }
 
   async toggleCategoryManagement() {
-    this.managingCategories = !this.managingCategories;
-    this.showingHiddenCategories = false;
-    await this.loadCategories();
+    if (this.managingCategories) {
+      this.closeCategoryManagement();
+    } else {
+      this.previousCategoryFocus = document.activeElement as HTMLElement;
+      this.managingCategories = true;
+      this.showingHiddenCategories = false;
+      const loading = this.loadManagedCategories();
+      setTimeout(() => this.manageClose?.nativeElement.focus());
+      await loading;
+    }
   }
 
   async showHiddenCategories(hidden: boolean) {
     this.showingHiddenCategories = hidden;
-    await this.loadCategories();
+    await this.loadManagedCategories();
+  }
+
+  closeCategoryManagement() {
+    this.managingCategories = false;
+    this.prefixConfirmOpen = false;
+    this.managedCategoryRequest++;
+    this.resetPrefixPreview();
+    this.previousCategoryFocus?.focus();
+  }
+
+  async loadManagedCategories(page = 1) {
+    if (!this.filters || !this.managingCategories) return;
+    if (page > 1 && (this.managedCategoryLoading || this.managedCategoryEnd)) return;
+    const request = ++this.managedCategoryRequest;
+    if (page === 1) { this.managedCategories = []; this.managedCategoryEnd = false; this.managedCategoryPage = 1; }
+    this.managedCategoryLoading = true;
+    const filters: Filters = { ...this.filters, source_ids: Array.from(this.memory.Sources.keys()),
+      media_types: [MediaType.livestream], view_type: ViewMode.Categories, hidden_categories: this.showingHiddenCategories,
+      page, query: this.managedCategoryQuery,
+      group_id: undefined, series_id: undefined, season: undefined, use_keywords: false };
+    try {
+      const categories = await this.queryChannels(filters);
+      if (request !== this.managedCategoryRequest) return;
+      this.managedCategories = page === 1 ? categories : [...this.managedCategories,
+        ...categories.filter(c => !this.managedCategories.some(old => old.id === c.id))];
+      this.managedCategoryPage = page;
+      this.managedCategoryEnd = categories.length < this.PAGE_SIZE;
+      if (page === 1) this.managedCategoryViewport?.scrollToIndex(0);
+    } catch (error) {
+      if (request === this.managedCategoryRequest) {
+        this.managedCategories = [];
+        this.managedCategoryEnd = true;
+        this.error.handleError(error);
+      }
+    } finally {
+      if (request === this.managedCategoryRequest) {
+        this.managedCategoryLoading = false;
+        if (!this.managedCategoryEnd) setTimeout(() =>
+          this.managedCategoryScrolled(this.managedCategoryViewport?.getRenderedRange().start || 0));
+      }
+    }
+  }
+
+  onManageDialogKeydown(event: KeyboardEvent) {
+    if (event.key !== "Tab") return;
+    const root = (this.prefixConfirmOpen ? this.prefixConfirm : this.manageDialog)?.nativeElement;
+    if (!root) return;
+    const items = Array.from(root.querySelectorAll<HTMLElement>(
+      'button:not([disabled]), input:not([disabled]), select:not([disabled])'))
+      .filter(item => item.offsetParent !== null);
+    if (!items.length) return;
+    if (!root.contains(document.activeElement)) {
+      event.preventDefault(); items[0].focus();
+    } else if (event.shiftKey && document.activeElement === items[0]) {
+      event.preventDefault(); items[items.length - 1].focus();
+    } else if (!event.shiftKey && document.activeElement === items[items.length - 1]) {
+      event.preventDefault(); items[0].focus();
+    }
+  }
+
+  openPrefixConfirmation() {
+    if (!this.prefixPreview || this.prefixBusy) return;
+    this.prefixConfirmOpen = true;
+    setTimeout(() => this.prefixConfirm?.nativeElement.querySelector<HTMLElement>('button')?.focus());
+  }
+
+  cancelPrefixConfirmation() {
+    this.prefixConfirmOpen = false;
+    setTimeout(() => this.manageApply?.nativeElement.focus());
   }
 
   hideCategory(id: number, hidden: boolean): Promise<void> {
@@ -226,7 +392,7 @@ export class HomeComponent implements AfterViewInit, OnDestroy {
       } else {
         await this.load();
       }
-      await this.loadCategories();
+      await Promise.all([this.loadCategories(), this.loadManagedCategories()]);
     } catch (error) {
       this.error.handleError(error);
     } finally {
@@ -838,6 +1004,14 @@ export class HomeComponent implements AfterViewInit, OnDestroy {
   //Temporary solution because the ng-keyboard-shortcuts library doesn't seem to support ESC
   @HostListener("document:keydown", ["$event"])
   onKeyDown(event: KeyboardEvent) {
+    if (this.managingCategories) {
+      if (event.key === "Escape") {
+        if (this.prefixConfirmOpen) this.cancelPrefixConfirmation();
+        else this.closeCategoryManagement();
+        event.preventDefault();
+      }
+      return;
+    }
     if (
       event.key == "Escape" ||
       event.key == "BrowserBack" ||
@@ -872,6 +1046,7 @@ export class HomeComponent implements AfterViewInit, OnDestroy {
     this.movieResize?.disconnect();
     this.libraryRequest++;
     this.categoryRequest++;
+    this.managedCategoryRequest++;
     this.epgRequest++;
     this.subscriptions.forEach((x) => x.unsubscribe());
   }

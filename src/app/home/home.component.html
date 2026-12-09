@@ -57,18 +57,12 @@
   <div class="workspace" [class.live]="section === 'live'">
     <aside aria-label="Kategorien">
       <h2>Kategorien</h2>
-      <button class="category-manage" [attr.aria-pressed]="managingCategories" (click)="toggleCategoryManagement()">{{ managingCategories ? 'Verwaltung schließen' : 'Kategorien verwalten' }}</button>
-      <div class="category-views" *ngIf="managingCategories">
-        <button [class.active]="!showingHiddenCategories" (click)="showHiddenCategories(false)">Sichtbar</button>
-        <button [class.active]="showingHiddenCategories" (click)="showHiddenCategories(true)">Ausgeblendet</button>
-      </div>
+      <button class="category-manage" (click)="toggleCategoryManagement()">Kategorien verwalten</button>
       <form (ngSubmit)="loadCategories()"><input name="categorySearch" [(ngModel)]="categoryQuery" aria-label="Kategorien durchsuchen" placeholder="Kategorie suchen …" /><button type="submit">Suchen</button></form>
-      <button *ngIf="!managingCategories" class="all-category" [class.active]="!selectedCategory" (click)="selectCategory()">Alle Kategorien</button>
+      <button class="all-category" [class.active]="!selectedCategory" (click)="selectCategory()">Alle Kategorien</button>
       <cdk-virtual-scroll-viewport #categoryViewport itemSize="44" class="category-list" (scrolledIndexChange)="categoryScrolled($event)" aria-label="Kategorieauswahl">
         <div *cdkVirtualFor="let category of categories; trackBy: trackChannel" class="category-row">
-          <button *ngIf="!managingCategories" class="category" [class.active]="selectedCategory?.id === category.id" [attr.aria-pressed]="selectedCategory?.id === category.id" [title]="category.name" (click)="selectCategory(category)">{{ category.name }}</button>
-          <span *ngIf="managingCategories" class="category-name" [title]="category.name">{{ category.name }}</span>
-          <button *ngIf="managingCategories" class="category-visibility" [disabled]="categoryUpdating" [attr.aria-label]="category.hidden ? 'Ausgeblendet: ' + category.name + '. Kategorie einblenden' : 'Sichtbar: ' + category.name + '. Kategorie ausblenden'" [title]="category.hidden ? 'Ausgeblendet – Kategorie einblenden' : 'Sichtbar – Kategorie ausblenden'" (click)="setCategoryHidden(category)">{{ category.hidden ? 'Einblenden' : 'Ausblenden' }}</button>
+          <button class="category" [class.active]="selectedCategory?.id === category.id" [attr.aria-pressed]="selectedCategory?.id === category.id" [title]="category.name" (click)="selectCategory(category)">{{ category.name }}</button>
         </div>
       </cdk-virtual-scroll-viewport>
       <p *ngIf="!categories.length && !categoryLoading" class="muted">Keine Kategorien gefunden.</p>
@@ -115,5 +109,62 @@
         <article *ngIf="nextProgramme"><span class="eyebrow">Als Nächstes · {{ nextProgramme.start_time }}</span><h3>{{ nextProgramme.title }}</h3><p>{{ nextProgramme.description }}</p></article>
       </ng-container>
     </section>
+  </div>
+  <div class="category-dialog-backdrop" *ngIf="managingCategories">
+    <section #manageDialog class="category-dialog" role="dialog" aria-modal="true" aria-labelledby="category-dialog-title" (keydown)="onManageDialogKeydown($event)">
+      <div class="category-dialog-header">
+        <h2 id="category-dialog-title">Kategorien verwalten</h2>
+        <label>Xtream-Quelle für Massenaktion
+          <select [(ngModel)]="prefixSourceId" (ngModelChange)="resetPrefixPreview()" aria-label="Xtream-Quelle für Massenaktion">
+            <option [ngValue]="undefined">{{ xtreamSources.length === 1 ? xtreamSources[0].name : 'Quelle auswählen' }}</option>
+            <option *ngFor="let source of xtreamSources" [ngValue]="source.id">{{ source.name }}</option>
+          </select>
+        </label>
+        <button #manageClose type="button" class="category-dialog-close" (click)="closeCategoryManagement()" aria-label="Kategorienverwaltung schließen">Schließen ✕</button>
+      </div>
+      <div class="category-dialog-body">
+        <section class="category-panel" aria-labelledby="prefix-panel-title">
+          <h3 id="prefix-panel-title">Massenverwaltung · Alle außer Präfix behalten</h3>
+          <div class="prefix-fields">
+            <label>Präfix <input [(ngModel)]="categoryPrefix" (ngModelChange)="resetPrefixPreview()" aria-label="Kategorienpräfix"></label>
+            <label class="prefix-checkbox"><input type="checkbox" [(ngModel)]="restoreMatchingCategories" (ngModelChange)="resetPrefixPreview()"> Passende Kategorien wieder einblenden</label>
+            <button type="button" [disabled]="prefixBusy || activePrefixSourceId === undefined || !categoryPrefix.trim()" (click)="calculatePrefixPreview()">Vorschau berechnen</button>
+          </div>
+          <p *ngIf="prefixError" role="alert">{{ prefixError }}</p>
+          <p *ngIf="prefixResult" role="status">{{ prefixResult }}</p>
+          <dl class="prefix-counts" *ngIf="prefixPreview" role="status">
+            <div><dt>Live-Kategorien gesamt</dt><dd>{{ prefixPreview.total }}</dd></div>
+            <div><dt>Präfix passend</dt><dd>{{ prefixPreview.matching }}</dd></div>
+            <div><dt>Neu ausblenden</dt><dd>{{ prefixPreview.to_hide }}</dd></div>
+            <div><dt>Wieder einblenden</dt><dd>{{ prefixPreview.to_show }}</dd></div>
+            <div><dt>Unverändert</dt><dd>{{ prefixPreview.unchanged }}</dd></div>
+          </dl>
+        </section>
+        <section class="category-panel category-individual" aria-labelledby="individual-panel-title">
+          <h3 id="individual-panel-title">Einzelverwaltung</h3>
+          <form (ngSubmit)="loadManagedCategories()"><input name="managedCategorySearch" [(ngModel)]="managedCategoryQuery" aria-label="Kategorien in Verwaltung durchsuchen" placeholder="Kategorie suchen …" /><button type="submit">Suchen</button></form>
+          <div class="category-views"><button [class.active]="!showingHiddenCategories" (click)="showHiddenCategories(false)">Sichtbar</button><button [class.active]="showingHiddenCategories" (click)="showHiddenCategories(true)">Ausgeblendet</button></div>
+          <cdk-virtual-scroll-viewport #managedCategoryViewport itemSize="44" class="managed-category-list" (scrolledIndexChange)="managedCategoryScrolled($event)" aria-label="Kategorien verwalten">
+            <div *cdkVirtualFor="let category of managedCategories; trackBy: trackChannel" class="managed-category-row">
+              <span class="category-name" [title]="category.name">{{ category.name }}</span>
+              <span class="category-status">{{ category.hidden ? 'Ausgeblendet' : 'Sichtbar' }}</span>
+              <button type="button" class="category-visibility" [disabled]="categoryUpdating" [attr.aria-label]="category.hidden ? 'Kategorie einblenden: ' + category.name : 'Kategorie ausblenden: ' + category.name" (click)="setCategoryHidden(category)">{{ category.hidden ? 'Einblenden' : 'Ausblenden' }}</button>
+            </div>
+          </cdk-virtual-scroll-viewport>
+          <p *ngIf="!managedCategories.length && !managedCategoryLoading" class="muted">Keine Kategorien gefunden.</p>
+          <p *ngIf="managedCategoryLoading" role="status">Kategorien werden geladen …</p>
+        </section>
+      </div>
+      <div class="category-dialog-footer"><button type="button" (click)="closeCategoryManagement()">Schließen</button><button #manageApply type="button" [disabled]="!prefixPreview || prefixBusy" (click)="openPrefixConfirmation()">Änderungen anwenden</button></div>
+    </section>
+  </div>
+  <div class="prefix-confirm-backdrop" *ngIf="prefixConfirmOpen && prefixPreview" role="dialog" aria-modal="true" aria-label="Kategorienänderung bestätigen">
+    <div #prefixConfirm class="prefix-confirm" (keydown)="onManageDialogKeydown($event)">
+      <h2>Kategorienänderung bestätigen</h2>
+      <p>Quelle {{ activePrefixSourceName }} · Präfix „{{ categoryPrefix }}“</p>
+      <p>{{ prefixPreview.to_hide }} Kategorien ausblenden · {{ prefixPreview.to_show }} Kategorien einblenden</p>
+      <button (click)="cancelPrefixConfirmation()">Abbrechen</button>
+      <button [disabled]="prefixBusy" (click)="applyPrefixVisibility()">Änderungen bestätigen</button>
+    </div>
   </div>
 </div>

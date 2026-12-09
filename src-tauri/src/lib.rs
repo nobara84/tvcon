@@ -131,6 +131,8 @@ pub fn run() {
             cancel_play,
             hide_channel,
             hide_group,
+            preview_prefix_visibility,
+            apply_prefix_visibility,
             remove_from_history,
             get_all_expiries
         ])
@@ -432,6 +434,27 @@ fn hide_channel(id: i64, hidden: bool) -> Result<(), String> {
 #[tauri::command(async)]
 fn hide_group(id: i64, hidden: bool) -> Result<(), String> {
     sql::hide_group(id, hidden).map_err(map_err_frontend)
+}
+
+#[tauri::command(async)]
+fn preview_prefix_visibility(
+    source_id: i64,
+    prefix: String,
+    restore_matching: bool,
+) -> Result<sql::PrefixVisibilityPreview, String> {
+    sql::preview_prefix_visibility(source_id, &prefix, restore_matching)
+        .map_err(|error| log::redact(&format!("{error:#}")))
+}
+
+#[tauri::command(async)]
+fn apply_prefix_visibility(
+    source_id: i64,
+    prefix: String,
+    restore_matching: bool,
+    expected: sql::PrefixVisibilityPreview,
+) -> Result<sql::PrefixVisibilityPreview, String> {
+    sql::apply_prefix_visibility(source_id, &prefix, restore_matching, expected)
+        .map_err(|error| log::redact(&format!("{error:#}")))
 }
 
 #[tauri::command(async)]
