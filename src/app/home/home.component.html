@@ -57,10 +57,19 @@
   <div class="workspace" [class.live]="section === 'live'">
     <aside aria-label="Kategorien">
       <h2>Kategorien</h2>
+      <button class="category-manage" [attr.aria-pressed]="managingCategories" (click)="toggleCategoryManagement()">{{ managingCategories ? 'Verwaltung schließen' : 'Kategorien verwalten' }}</button>
+      <div class="category-views" *ngIf="managingCategories">
+        <button [class.active]="!showingHiddenCategories" (click)="showHiddenCategories(false)">Sichtbar</button>
+        <button [class.active]="showingHiddenCategories" (click)="showHiddenCategories(true)">Ausgeblendet</button>
+      </div>
       <form (ngSubmit)="loadCategories()"><input name="categorySearch" [(ngModel)]="categoryQuery" aria-label="Kategorien durchsuchen" placeholder="Kategorie suchen …" /><button type="submit">Suchen</button></form>
-      <button class="all-category" [class.active]="!selectedCategory" (click)="selectCategory()">Alle Kategorien</button>
+      <button *ngIf="!managingCategories" class="all-category" [class.active]="!selectedCategory" (click)="selectCategory()">Alle Kategorien</button>
       <cdk-virtual-scroll-viewport #categoryViewport itemSize="44" class="category-list" (scrolledIndexChange)="categoryScrolled($event)" aria-label="Kategorieauswahl">
-        <button *cdkVirtualFor="let category of categories; trackBy: trackChannel" class="category" [class.active]="selectedCategory?.id === category.id" [attr.aria-pressed]="selectedCategory?.id === category.id" [title]="category.name" (click)="selectCategory(category)">{{ category.name }}</button>
+        <div *cdkVirtualFor="let category of categories; trackBy: trackChannel" class="category-row">
+          <button *ngIf="!managingCategories" class="category" [class.active]="selectedCategory?.id === category.id" [attr.aria-pressed]="selectedCategory?.id === category.id" [title]="category.name" (click)="selectCategory(category)">{{ category.name }}</button>
+          <span *ngIf="managingCategories" class="category-name" [title]="category.name">{{ category.name }}</span>
+          <button *ngIf="managingCategories" class="category-visibility" [disabled]="categoryUpdating" [attr.aria-label]="category.hidden ? 'Ausgeblendet: ' + category.name + '. Kategorie einblenden' : 'Sichtbar: ' + category.name + '. Kategorie ausblenden'" [title]="category.hidden ? 'Ausgeblendet – Kategorie einblenden' : 'Sichtbar – Kategorie ausblenden'" (click)="setCategoryHidden(category)">{{ category.hidden ? 'Einblenden' : 'Ausblenden' }}</button>
+        </div>
       </cdk-virtual-scroll-viewport>
       <p *ngIf="!categories.length && !categoryLoading" class="muted">Keine Kategorien gefunden.</p>
       <p *ngIf="categoryLoading" role="status">Kategorien werden geladen …</p>

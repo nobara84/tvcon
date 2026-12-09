@@ -110,6 +110,10 @@ aside form button {
   text-overflow:ellipsis;
   overflow:hidden;
   font-size:13px}
+.category-row {
+  display:flex;
+  align-items:center;
+  height:44px}
 .library-heading {
   display:flex;
   gap:10px;

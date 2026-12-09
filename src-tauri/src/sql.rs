@@ -735,7 +735,12 @@ fn apply_bulk_categories(
         generate_placeholders(media_types.len())
     );
 
-    sql_query += "\nAND hidden = 0";
+    // Apply each action only to groups whose state actually changes.
+    sql_query += if value == 0 {
+        "\nAND hidden = 1"
+    } else {
+        "\nAND hidden = 0"
+    };
 
     let mut params: Vec<&dyn rusqlite::ToSql> =
         Vec::with_capacity(keywords.len() + filters.source_ids.len() + media_types.len());
@@ -986,6 +991,10 @@ fn to_sql_like(query: Option<String>) -> String {
 
 pub fn search_group(filters: Filters) -> Result<Vec<Channel>> {
     let sql = get_conn()?;
+    search_group_on(&sql, filters)
+}
+
+fn search_group_on(sql: &rusqlite::Connection, filters: Filters) -> Result<Vec<Channel>> {
     let offset = page_offset(filters.page);
     let query = filters.query.unwrap_or("".to_string());
     let media_types = filters.media_types.context("no media types")?;
@@ -1009,7 +1018,11 @@ pub fn search_group(filters: Filters) -> Result<Vec<Channel>> {
         generate_placeholders(filters.source_ids.len()),
         generate_placeholders(media_types.len())
     );
-    sql_query += "\nAND hidden = 0";
+    sql_query += if filters.view_type == view_type::HIDDEN || filters.hidden_categories {
+        "\nAND hidden = 1"
+    } else {
+        "\nAND hidden = 0"
+    };
     if filters.sort != sort_type::PROVIDER {
         let order = match filters.sort {
             sort_type::ALPHABETICAL_ASC => "ASC",
@@ -1056,6 +1069,73 @@ fn row_to_group(row: &Row) -> std::result::Result<Channel, rusqlite::Error> {
         hidden: row.get("hidden")?,
     };
     Ok(channel)
+}
+
+#[cfg(test)]
+mod group_visibility_tests {
+    use super::*;
+
+    fn filters(view_type: u8, page: u32) -> Filters {
+        serde_json::from_value(serde_json::json!({
+            "source_ids": [1], "media_types": [0], "view_type": view_type,
+            "page": page, "use_keywords": false, "sort": 0
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn visible_and_hidden_categories_keep_filters_and_pagination() {
+        let db = rusqlite::Connection::open_in_memory().unwrap();
+        db.execute_batch(
+            "CREATE TABLE groups (id INTEGER PRIMARY KEY, name TEXT, image TEXT, source_id INTEGER, media_type INTEGER, hidden INTEGER);",
+        )
+        .unwrap();
+        for id in 1..=80 {
+            db.execute(
+                "INSERT INTO groups (name, source_id, media_type, hidden) VALUES (?, 1, 0, ?)",
+                params![format!("News {id:03}"), id % 2],
+            )
+            .unwrap();
+        }
+        db.execute(
+            "INSERT INTO groups (name, source_id, media_type, hidden) VALUES ('Other source', 2, 0, 1)",
+            [],
+        )
+        .unwrap();
+        db.execute(
+            "INSERT INTO groups (name, source_id, media_type, hidden) VALUES ('Movie', 1, 1, 1)",
+            [],
+        )
+        .unwrap();
+
+        let visible = search_group_on(&db, filters(view_type::CATEGORIES, 1)).unwrap();
+        let hidden = search_group_on(&db, filters(view_type::HIDDEN, 1)).unwrap();
+        let mut managed = filters(view_type::CATEGORIES, 1);
+        managed.hidden_categories = true;
+        assert_eq!(search_group_on(&db, managed).unwrap(), hidden);
+        assert_eq!(visible.len(), 36);
+        assert_eq!(hidden.len(), 36);
+        assert!(visible.iter().all(|group| group.hidden == Some(false)));
+        assert!(hidden.iter().all(|group| group.hidden == Some(true)));
+        assert_eq!(visible[0].name, "News 002");
+        assert_eq!(hidden[0].name, "News 001");
+        assert_eq!(
+            search_group_on(&db, filters(view_type::CATEGORIES, 2))
+                .unwrap()
+                .len(),
+            4
+        );
+        assert_eq!(
+            search_group_on(&db, filters(view_type::HIDDEN, 2))
+                .unwrap()
+                .len(),
+            4
+        );
+
+        let mut filtered = filters(view_type::HIDDEN, 1);
+        filtered.query = Some("News 00".into());
+        assert_eq!(search_group_on(&db, filtered).unwrap().len(), 5);
+    }
 }
 
 pub(crate) fn row_to_channel(row: &Row) -> std::result::Result<Channel, rusqlite::Error> {

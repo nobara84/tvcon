@@ -972,6 +972,7 @@ mod native_series_tests {
             use_keywords: false,
             sort: 0,
             season: None,
+            hidden_categories: false,
         }
     }
     #[test]

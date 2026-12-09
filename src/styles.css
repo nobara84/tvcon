@@ -70,3 +70,53 @@ body {
 .tvcon-shell .status-dot { display:inline-block; width:8px; height:8px; border-radius:50%; background:#93a0ad; margin-right:6px; }
 .tvcon-shell .vpn-active .status-dot { background:#4cda88; }
 .tvcon-shell .vpn-inactive .status-dot { background:#ed6666; }
+app-home .category-name {
+  display: block;
+  width: 100%;
+  min-width: 0;
+  padding-right: 86px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+app-home .category-visibility {
+  position: absolute;
+  top: 5px;
+  right: 0;
+  width: 78px;
+  height: 34px;
+  padding: 4px;
+  font-size: 11px;
+}
+
+app-home .category-row {
+  position: relative;
+  width: 100%;
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+}
+
+app-home .category-list {
+  overflow-x: hidden;
+}
+
+app-home .category-list .cdk-virtual-scroll-content-wrapper {
+  width: 100%;
+  min-width: 0;
+  max-width: 100%;
+}
+
+app-home aside[aria-label="Kategorien"] {
+  overflow-x: hidden;
+}
+
+app-home aside[aria-label="Kategorien"] form input {
+  min-width: 0;
+}
+
+app-home .category-views {
+  display: flex;
+  flex-wrap: wrap;
+}

@@ -130,6 +130,9 @@ export class HomeComponent implements AfterViewInit, OnDestroy {
   categoryPage = 1;
   categoryEnd = false;
   categoryLoading = false;
+  managingCategories = false;
+  showingHiddenCategories = false;
+  categoryUpdating = false;
   selectedCategory?: Channel;
   selectedChannel?: Channel;
   selectedArtwork = true;
@@ -174,7 +177,8 @@ export class HomeComponent implements AfterViewInit, OnDestroy {
     if (page === 1) { this.categories = []; this.categoryEnd = false; this.categoryPage = 1; }
     this.categoryLoading = true;
     const filters: Filters = { ...this.filters, source_ids: Array.from(this.memory.Sources.keys()),
-      view_type: ViewMode.Categories, page, query: this.categoryQuery,
+      view_type: ViewMode.Categories, hidden_categories: this.managingCategories && this.showingHiddenCategories,
+      page, query: this.categoryQuery,
       group_id: undefined, series_id: undefined, season: undefined, use_keywords: false };
     try {
       const categories = await this.queryChannels(filters);
@@ -194,6 +198,39 @@ export class HomeComponent implements AfterViewInit, OnDestroy {
         this.categoryLoading = false;
         if (!this.categoryEnd) setTimeout(() => this.categoryScrolled(this.categoryViewport?.getRenderedRange().start || 0));
       }
+    }
+  }
+
+  async toggleCategoryManagement() {
+    this.managingCategories = !this.managingCategories;
+    this.showingHiddenCategories = false;
+    await this.loadCategories();
+  }
+
+  async showHiddenCategories(hidden: boolean) {
+    this.showingHiddenCategories = hidden;
+    await this.loadCategories();
+  }
+
+  hideCategory(id: number, hidden: boolean): Promise<void> {
+    return invoke("hide_group", { id, hidden });
+  }
+
+  async setCategoryHidden(category: Channel) {
+    if (category.id === undefined || this.categoryUpdating) return;
+    this.categoryUpdating = true;
+    try {
+      await this.hideCategory(category.id, !category.hidden);
+      if (this.selectedCategory?.id === category.id && !category.hidden) {
+        await this.selectCategory();
+      } else {
+        await this.load();
+      }
+      await this.loadCategories();
+    } catch (error) {
+      this.error.handleError(error);
+    } finally {
+      this.categoryUpdating = false;
     }
   }
 

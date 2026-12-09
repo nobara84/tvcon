@@ -96,6 +96,34 @@ describe('TVCon home view state', () => {
     expect(home.categories).toEqual([{ id: 10 }]);
   });
 
+  it('switches between visible and hidden category pages without changing the library view', async () => {
+    const firstPage = Array.from({ length: 36 }, (_, id) => ({ id: id + 1, hidden: true }));
+    const query = spyOn(home, 'queryChannels').and.resolveTo(firstPage);
+    await home.toggleCategoryManagement();
+    await home.showHiddenCategories(true);
+    expect(query.calls.mostRecent().args[0].view_type).toBe(ViewMode.Categories);
+    expect(query.calls.mostRecent().args[0].hidden_categories).toBeTrue();
+    expect(home.categories[0].hidden).toBeTrue();
+    await home.loadCategories(2);
+    expect(query.calls.mostRecent().args[0].page).toBe(2);
+    await home.toggleCategoryManagement();
+    expect(query.calls.mostRecent().args[0].hidden_categories).toBeFalse();
+    expect(home.filters?.view_type).toBe(ViewMode.All);
+  });
+
+  it('hides and restores a category, then refreshes the current lists', async () => {
+    const hide = spyOn(home, 'hideCategory').and.resolveTo();
+    const load = spyOn(home, 'load').and.resolveTo();
+    const categories = spyOn(home, 'loadCategories').and.resolveTo();
+    const group = { id: 7, name: 'News', hidden: false };
+    await home.setCategoryHidden(group);
+    group.hidden = true;
+    await home.setCategoryHidden(group);
+    expect(hide.calls.allArgs()).toEqual([[7, true], [7, false]]);
+    expect(load).toHaveBeenCalledTimes(2);
+    expect(categories).toHaveBeenCalledTimes(2);
+  });
+
   it('clears stale content if a query for the new view fails', async () => {
     home.channels = [{ id: 1 }];
     spyOn(home, 'queryChannels').and.rejectWith('test failure');
